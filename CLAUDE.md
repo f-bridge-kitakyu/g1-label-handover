@@ -43,7 +43,7 @@ flowchart LR
   - `return_left`: standby → push the part back to the left → standby
 - **Hand:** 5 fingers, held in a fixed pose. The hand only pushes the part. No finger control is needed.
 - **Perception + verification choose _which_ clip to replay.** Steps 2–4 are perception and logic. Step 5 replays one of the two clips.
-- **Mapping definition lives in config, not code.** It is a table of part type → correct label text (planned: `configs/label_map.yaml`).
+- **Mapping definition lives in config, not code.** It is a table of part name → correct label text (`configs/label_map.yaml`; dummy until #6 K1).
 - **Teleop data arrives late.** Until it arrives, motion is a mock behind the motion interface. Build and test everything else against the mock first. Do not block on motion data.
 
 ### Recording Conditions
@@ -79,7 +79,8 @@ Motion data arrives late, so motion work comes last. Phases 1–3 run with the m
 
 | Area | Choice | Status |
 |------|--------|--------|
-| Language | Python | Decided |
+| Language | Python 3.11 | Decided |
+| Environment | Pixi (conda-forge) | Decided |
 | Robot | Unitree G1 | Decided |
 | Camera | G1 head camera | Decided |
 | Hand | 5-finger hand, held in a fixed pose (push only) | Decided |
@@ -89,28 +90,64 @@ Motion data arrives late, so motion work comes last. Phases 1–3 run with the m
 
 Update this table when a TBD item is decided.
 
-## Directory Layout (planned — not created yet)
+## Directory Layout
+
+Flat layout: no `src/` and no package-name folder. Run everything from the repo root.
 
 ```
 g1-label-handover/
-├── src/g1_label_handover/
-│   ├── perception/     # part detection (step 2) + label OCR (step 3)
-│   ├── verification/   # compare with the mapping definition (step 4)
-│   ├── motion/         # replay hand_over_right / return_left (step 5); mock until teleop data arrives
-│   └── pipeline.py     # runs steps 1–5 in order
-├── configs/            # mapping definition, motion clip map
-├── scripts/            # one-off tools (capture images, calibrate camera, etc.)
-├── data/               # teleop recordings, captured images (git-ignored)
-└── tests/
+├── main.py            # CLI: reads config, builds components (mock or real), passes them to Pipeline
+├── pipeline.py        # flow: capture → detect → read → verify → play
+├── camera/            # mock.py (black image). Real head camera goes here
+├── perception/        # mock.py (scripted results). Real part detector / OCR go here
+├── verification/      # verify.py: load_label_map() + verify()
+├── motion/            # mock.py (logs the clip name). Real teleop replay goes here
+├── configs/
+│   ├── default.yaml   # which implementation to use, mock scenario, paths
+│   └── label_map.yaml # mapping definition (dummy until #6 K1)
+├── tests/
+├── outputs/logs/      # one JSONL file per run (git-ignored)
+└── pixi.toml
 ```
 
-Keep each pipeline step in its own module so it can be tested and swapped on its own.
+## Running
+
+```bash
+pixi install          # first time only
+pixi run demo         # run the mock scenario once (1 match, 4 mismatches) and exit
+pixi run start        # Enter = process one part, q = quit
+pixi run test         # unit tests (no robot needed)
+pixi run python main.py --config <file> [--auto] [--real] [--log-dir <dir>]
+```
+
+Each part prints one line (e.g. `#2 NG part=part_B label=LBL-X expected=LBL-B → return_left`) and is appended to `outputs/logs/<timestamp>.jsonl`. On any camera or motion error the run stops, because the robot state is unknown.
+
+## Code Conventions
+
+- Keep it light: no interface / Protocol layer and no strict data types. Components agree only on method names:
+  - camera: `capture() -> image` (`np.ndarray`, BGR)
+  - part detector: `detect(image) -> part name (str) or None`
+  - label reader: `read(image) -> label text (str) or None`
+  - motion: `play(clip)` with `"hand_over_right"` / `"return_left"`
+- Return `None` when unsure. `verify()` turns `None` into mismatch (push left). Perception exceptions are also treated as `None`.
+- `pipeline.py` never imports components. `main.py` builds them and passes them in.
+- Stateful components (camera, models, robot connection) are classes. Stateless logic (`verify`) is a function.
+- Each folder has an empty `__init__.py`, so local folders win over installed packages with the same name.
+
+### Adding a Real Implementation
+
+1. Add a file in the folder (e.g. `perception/label_reader.py`) with a class that has the method above.
+2. Add a branch to the matching `build_*()` in `main.py`. Import inside the branch, so mock runs do not need heavy dependencies.
+3. Select it in `configs/default.yaml` (or in a new config file passed with `--config`).
+
+Motion other than `mock` runs only with `--real`, and `--real` asks for confirmation first.
 
 ## Development Rules
 
 ### Environment
-- Use the project virtual environment `.venv` (create with `uv venv`). Never install into the global Python.
-- Install packages via `/install <package>` (supply-chain check), not raw `pip install`.
+- Pixi (conda-forge), Python 3.11. The environment lives in `.pixi/` (git-ignored). Never install into the global Python.
+- Platforms: osx-arm64, linux-64, linux-aarch64. Commit `pixi.lock`.
+- Add packages via `/install <package>` (supply-chain check), then `pixi add` with an exact version (`==x.y.z`). No version ranges.
 
 ### Git
 - Commit message: `#<issue_number> <type>:<descriptive_words>` (e.g. `#6 add:label_map_config`)
@@ -121,9 +158,9 @@ Keep each pipeline step in its own module so it can be tested and swapped on its
 - Never commit `.env`, recorded data, or model weights (see `.gitignore`)
 
 ### Testing
-- Write unit tests for perception and verification. They must run without the robot (use saved images or mocks).
-- Test verification with both match and mismatch cases, including OCR failure (must give Mismatch).
-- Keep motion replay behind an interface with a mock, so the pipeline runs in **dry-run mode** (no robot, no teleop data).
+- Run with `pixi run test`. Tests must run without the robot (use mocks or saved images).
+- Test both match and mismatch, including "not found / not readable" (`None` → mismatch).
+- Use the mocks in each folder, or a small inline fake class, to test the pipeline.
 
 ## Safety (Real Robot)
 
@@ -132,4 +169,4 @@ Keep each pipeline step in its own module so it can be tested and swapped on its
 - The people on both sides (left and right) are inside the robot's reach. Tell them before each real-robot run.
 - The robot pushes parts toward the person on the right. Keep push distance and speed low, and stop at the handover zone.
 - Test new or edited motion clips at reduced speed first.
-- Dry-run (no robot) is the default. Real-robot execution must be opt-in (for example, an explicit `--real` flag).
+- Dry-run (mock motion) is the default. Real motion runs only with `--real`, after a confirmation prompt.
