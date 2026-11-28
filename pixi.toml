@@ -7,6 +7,10 @@ version = "0.1.0"
 [tasks]
 # python -m で直下を import できるようにする
 test = "python -m pytest tests -q"
+# モックのシナリオを 1 周して終了
+demo = "python main.py --auto"
+# Enter で 1 個ずつ処理（q で終了）
+start = "python main.py"
 
 [dependencies]
 python = "==3.11.18"

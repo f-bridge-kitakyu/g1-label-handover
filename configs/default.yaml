@@ -1,0 +1,20 @@
+# 実行設定（パスはリポジトリ直下からの相対パス）
+
+# どの実装を使うか（今はモックだけ）
+camera: mock
+part_detector: mock
+label_reader: mock
+motion: mock
+
+label_map: configs/label_map.yaml
+log_dir: outputs/logs
+
+# モックの認識結果。1 行 = 部品 1 個ぶん（null = 見つからない / 読めない）
+# 最後まで行ったら先頭に戻る。--auto のときは 1 周して終了する
+mock:
+  scenario:
+    - {part: part_A, label: LBL-A} # 一致 → 右へ
+    - {part: part_B, label: LBL-X} # ラベル違い → 左へ
+    - {part: part_C, label: null} # ラベルが読めない → 左へ
+    - {part: null, label: LBL-A} # 部品が見つからない → 左へ
+    - {part: part_Z, label: LBL-A} # 未知の部品 → 左へ
