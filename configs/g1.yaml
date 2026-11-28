@@ -1,0 +1,58 @@
+# 実機の G1 で、ユースケースを通しで動かす設定（パスはリポジトリ直下からの相対パス）
+#   pixi run g1 check                                         # つながっているかを確かめる（G1 は動かない）
+#   pixi run python main.py --config configs/g1.yaml --real   # 部品を置いて Enter で 1 個ずつ / q で終了
+# 流れ: 頭部カメラで撮る → 部品を見分ける（YOLO）→ 部品の枠の中の付箋の番号を読む → 紐づけ定義と照合
+#       → 一致なら右へ押し出す（push_right）、不一致・読めないなら左へ押し戻す（push_left）
+# 既定の環境（pixi run …）のまま動く（YOLO は NumPy で動かす）。PaddleOCR を使うときは下の「ラベル読み取り」
+
+# どの実装を使うか
+camera: unitree_live # 頭部カメラのライブ映像（PC2 の配信）
+part_detector: yolo # 部品の種類（0 green / 1 black / 2 white）を YOLO11n で見分ける
+label_reader: digit # 部品の枠の中の、水色の付箋の手書きの番号（1 / 2 / 3）を読む
+motion: arm_clip # 手で教えて記録した腕の動きを再生する（--real のときだけ）
+
+label_map: configs/label_map_g1.yaml # 0 green = 1、1 black = 2、2 white = 3
+log_dir: outputs/logs
+
+# 検査位置（部品を置く所）。カメラの画像の幅・高さに対する割合 [左, 上, 右, 下]
+# 押し出した部品が入らない広さにする。pixi run live で r キーを押し、枠を囲むと値が出る
+inspection_roi: [0.0, 0.0, 1.0, 1.0]
+
+# G1 の中の PC（pixi run g1 check で確かめる）
+connection:
+  pc1: 192.168.123.161 # 動きの制御
+  pc2: 192.168.123.164 # 頭部カメラ（camera/pc2/cam_stream.py を動かす）
+
+# 頭部カメラ（camera/unitree_live.py）
+unitree_live:
+  url: http://192.168.123.164:8080/stream # PC2 の cam_stream.py
+  timeout_s: 5.0 # この秒数、新しい映像が届かなければ止める（動かさない）
+
+# 部品認識（perception/yolo_detector.py）
+yolo:
+  weights: perception/models/parts_yolo11n.pt # チームで学習した重み（2026-11-28）
+  backend: numpy # numpy: 既定の環境のまま動く / ultralytics: vision の環境（pixi run -e vision …）
+  min_confidence: 0.5 # これより自信のない検出は無視（= 部品が見つからない）
+
+# ラベル読み取り（perception/digit_label_reader.py）。部品の枠の中で、いちばん大きい付箋を読む
+digit_label:
+  templates: perception/models/label_digits.json # 見本の字
+  margin: 20 # 部品の枠より何 px 外側まで付箋を探すか
+# PaddleOCR で読むときは label_reader: paddleocr にして、vision の環境で動かす
+# （pixi run -e vision python main.py --config configs/g1.yaml --real）
+paddleocr:
+  model_dir: weights/paddlex
+  det_model: PP-OCRv6_small_det
+  rec_model: PP-OCRv6_small_rec
+  min_confidence: 0.5
+  margin: 10
+
+# 腕の動き（motion/arm_clip_player.py）。robot/arm_clip.py を、配布環境の Python で動かす
+arm_clip:
+  env_dir: ~/humanoid_hackathon_env # unitree_sdk2py が入った環境（その Python を使う）
+  clip_dir: motion/clips # 記録の場所（このリポジトリ）
+  interface: en7 # G1 とつないだ有線 LAN の名前（ifconfig で確かめる）
+  speed: 0.5 # 再生の速さの倍率。最初は遅く（上限 1.0）
+  clips: # 動作名 → 記録の名前（どちらも左手で押す）
+    hand_over_right: push_right # 一致 → 右へ押し出す
+    return_left: push_left # 不一致 → 左へ押し戻す

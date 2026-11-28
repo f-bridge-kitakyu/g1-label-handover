@@ -36,6 +36,11 @@ recordings/
 *.onnx
 *.engine
 weights/
+# 例外: チームで学習した部品認識の重み（数 MB。perception/models/MODELS.md）
+!perception/models/*.pt
+!perception/models/*.onnx
+# arm_clip.py が記録し直すときに残すバックアップ（記録そのものは motion/clips/ に入れる）
+motion/clips/backup/
 
 # Experiment tracking
 wandb/

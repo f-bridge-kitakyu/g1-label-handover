@@ -4,7 +4,7 @@
     python main.py            # Enter で 1 個処理 / q で終了
     python main.py --auto     # モックのシナリオを 1 周して終了
     python main.py --config configs/images.yaml --auto   # 保存した画像を YOLO + PaddleOCR で判定
-    python main.py --real     # 実機（実機用の動作が入るまでは使えない）
+    python main.py --config configs/g1.yaml --real   # 実機の G1（頭部カメラ・画像認識・記録した腕の動き）
 """
 
 import argparse
@@ -35,6 +35,10 @@ def build_camera(cfg: dict):
         from camera.image_files import ImageFileCamera
 
         return ImageFileCamera(resolve(cfg["images"]["dir"]))
+    if cfg["camera"] == "unitree_live":
+        from camera.unitree_live import UnitreeLiveCamera
+
+        return UnitreeLiveCamera(**cfg.get("unitree_live", {}))
     raise ValueError(f"未対応のカメラ: {cfg['camera']}")
 
 
@@ -51,6 +55,8 @@ def build_detector(cfg: dict, label_map: dict[str, str]):
             str(resolve(cfg["yolo"]["weights"])),
             classes=class_ids_from_label_map(label_map),
             min_confidence=cfg["yolo"]["min_confidence"],
+            backend=cfg["yolo"].get("backend", "ultralytics"),
+            roi=cfg.get("inspection_roi"),
         )
     raise ValueError(f"未対応の部品認識: {cfg['part_detector']}")
 
@@ -73,6 +79,15 @@ def build_reader(cfg: dict, detector):
             min_confidence=ocr["min_confidence"],
             margin=ocr["margin"],
         )
+    if cfg["label_reader"] == "digit":
+        from perception.digit_label_reader import DigitLabelReader
+
+        # 部品の枠の中の付箋を読む（部品認識がモックなら、検査位置の中を探す）
+        return DigitLabelReader(
+            detector=detector if hasattr(detector, "box_for") else None,
+            roi=cfg.get("inspection_roi"),
+            **cfg.get("digit_label", {}),
+        )
     raise ValueError(f"未対応のラベル読み取り: {cfg['label_reader']}")
 
 
@@ -81,6 +96,10 @@ def build_motion(cfg: dict):
         from motion.mock import MockMotionPlayer
 
         return MockMotionPlayer()
+    if cfg["motion"] == "arm_clip":
+        from motion.arm_clip_player import ArmClipPlayer
+
+        return ArmClipPlayer(**cfg["arm_clip"])
     raise ValueError(f"未対応の動作: {cfg['motion']}")
 
 
@@ -154,24 +173,34 @@ def main(argv: list[str] | None = None) -> int:
     # 安全: 実機の動作は --real のときだけ。--real にはモック以外の動作が必要
     if args.real and cfg["motion"] == "mock":
         parser.error(
-            "--real には実機用の動作（motion）の設定が必要です。まだ用意されていません"
+            "--real には実機用の動作（motion）の設定が必要です（例: --config configs/g1.yaml）"
         )
     if not args.real and cfg["motion"] != "mock":
         parser.error("実機用の動作は --real を付けたときだけ使えます")
+    if args.auto and cfg["camera"] != "images" and "mock" not in cfg:
+        parser.error(
+            "--auto は、モックのシナリオ（mock.scenario）か画像のカメラの設定だけで使えます"
+        )
+
+    # 設定の誤り（記録や重みが無いなど）は、実機の確認を聞く前に知らせる。ここでは何も動かさない
+    try:
+        label_map = load_label_map(resolve(cfg["label_map"]))
+        camera = build_camera(cfg)
+        detector = build_detector(cfg, label_map)
+        pipeline = Pipeline(
+            camera=camera,
+            detector=detector,
+            reader=build_reader(cfg, detector),
+            motion=build_motion(cfg),
+            label_map=label_map,
+        )
+    except (ValueError, ImportError, OSError) as e:
+        print(e)
+        return 2
+
     if args.real and not confirm_real():
         print("中止しました")
         return 1
-
-    label_map = load_label_map(resolve(cfg["label_map"]))
-    camera = build_camera(cfg)
-    detector = build_detector(cfg, label_map)
-    pipeline = Pipeline(
-        camera=camera,
-        detector=detector,
-        reader=build_reader(cfg, detector),
-        motion=build_motion(cfg),
-        label_map=label_map,
-    )
 
     log_dir = Path(args.log_dir) if args.log_dir else resolve(cfg["log_dir"])
     log_dir.mkdir(parents=True, exist_ok=True)

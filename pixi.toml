@@ -11,6 +11,12 @@ test = "python -m pytest tests -q"
 demo = "python main.py --auto"
 # Enter で 1 個ずつ処理（q で終了）
 start = "python main.py"
+# G1 の頭部カメラのライブ映像を見る（q で終了、s で静止画を保存、r で検査位置を囲む）
+live = "python -m camera.unitree_live"
+# 腕の動き（push_right / push_left）の登録を確かめる（G1 は動かない）
+clips = "python -m motion.arm_clip_player --config configs/g1.yaml"
+# G1 との接続を確かめる（g1 check）・画像で認識を試す（g1 image）・robot/ のツール（g1 arm / mode / battery）
+g1 = "python g1.py"
 
 [dependencies]
 python = "==3.11.18"

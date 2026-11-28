@@ -1,0 +1,7 @@
+# 実機（configs/g1.yaml）の紐づけ定義: 部品の class_id → 正しいラベル（付箋の番号）
+# class_id は、チームで学習した perception/models/parts_yolo11n.pt の種類の番号
+# 正解データ（IMG_7642）: 緑がかった灰色の部品 = 1、黒の部品 = 2、白の部品 = 3
+# YOLO はここにある class_id だけを部品として探す。数字は引用符で囲む
+0: "1" # green
+1: "2" # black
+2: "3" # white
