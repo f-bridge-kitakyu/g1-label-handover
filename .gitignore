@@ -47,3 +47,7 @@ wandb/
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# pixi environments
+.pixi/*
+!.pixi/config.toml
