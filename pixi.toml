@@ -5,6 +5,8 @@ platforms = ["osx-arm64", "linux-64", "linux-aarch64"]
 version = "0.1.0"
 
 [tasks]
+# python -m で直下を import できるようにする
+test = "python -m pytest tests -q"
 
 [dependencies]
 python = "==3.11.18"
