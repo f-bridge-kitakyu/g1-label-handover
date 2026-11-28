@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environment
+.venv/
+venv/
+
+# Secrets
+.env
+.env.*
+
+# Data (teleop recordings, captured images, outputs)
+data/
+outputs/
+recordings/
+*.hdf5
+*.h5
+*.mcap
+*.bag
+*.mp4
+*.avi
+
+# Model weights
+*.pt
+*.pth
+*.onnx
+*.engine
+weights/
+
+# Experiment tracking
+wandb/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Claude Code local settings
+.claude/settings.local.json
