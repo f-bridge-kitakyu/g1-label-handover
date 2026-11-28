@@ -1,0 +1,26 @@
+# 画像で試す設定: 保存した画像 → YOLO（部品）→ 部品の枠で切り抜き → PaddleOCR（数字）→ 照合
+# 使い方: pixi run -e vision images（= python main.py --config configs/images.yaml --auto）
+# パスはリポジトリ直下からの相対パス。動作はモックのまま
+
+camera: images
+part_detector: yolo
+label_reader: paddleocr
+motion: mock
+
+label_map: configs/label_map_coco.yaml
+log_dir: outputs/logs
+
+images:
+  dir: data/samples # .jpg / .png を名前順に 1 枚ずつ使う（--auto のときは 1 周して終了）
+
+yolo:
+  weights: weights/yolo26n.pt # COCO で学習済み。無ければ自動でダウンロード
+  min_confidence: 0.5 # これより自信のない検出は無視（= 部品が見つからない）
+
+paddleocr:
+  model_dir: weights/paddlex # モデルの置き場所。無ければ自動でダウンロード
+  # 精度を上げたいときは PP-OCRv6_medium_det / PP-OCRv6_medium_rec（CPU では約 6 倍遅い）
+  det_model: PP-OCRv6_small_det
+  rec_model: PP-OCRv6_small_rec
+  min_confidence: 0.5 # これより自信のない文字は無視
+  margin: 10 # 部品の枠より何 px 外側まで切り抜くか

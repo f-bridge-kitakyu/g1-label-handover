@@ -1,0 +1,7 @@
+# 紐づけ定義（画像で試す用）: 部品の class_id → 正しいラベルの数字
+# 部品ではまだ YOLO を学習していないので、COCO のクラスを部品の代わりにしている
+#   例: 5 bus, 39 bottle, 41 cup, 67 cell phone
+# YOLO はここにある class_id だけを部品として探す（人など関係ない物は無視する）
+# 数字は引用符で囲む（"012" の先頭の 0 が消えないように）
+5: "12" # bus（scripts/make_sample_images.py の ok_12.jpg）
+39: "34" # bottle
