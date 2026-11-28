@@ -75,23 +75,52 @@ flowchart LR
 | 項目 | 内容 |
 |------|------|
 | ロボット | Unitree G1 |
-| 言語 | Python |
+| 言語 | Python 3.11 |
+| 環境 | Pixi（conda-forge） |
 | カメラ | G1 の頭部カメラ |
 | ハンド | 5 指（指は固定し、押すだけ） |
 | 部品認識 | 物体検出（YOLO など。モデルは未定） |
 | ラベル認識 | OCR（エンジンは未定） |
 | テレオペ記録・再生 | 未定（データが届いてから形式を確認） |
 
-## セットアップ
+## セットアップと使い方
 
-> 実装前のため、手順は今後追記します。
+[Pixi](https://pixi.sh) が必要です。
 
 ```bash
 git clone https://github.com/f-bridge-kitakyu/g1-label-handover.git
 cd g1-label-handover
-uv venv
-source .venv/bin/activate
+pixi install       # 初回だけ。環境は .pixi/ に作られる
 ```
+
+| コマンド | 動き |
+|---|---|
+| `pixi run demo` | モックのシナリオ（一致 1 件・不一致 4 件）を 1 周して終了 |
+| `pixi run start` | Enter で 1 個ずつ処理、`q` で終了 |
+| `pixi run test` | テスト（ロボットなしで動く） |
+
+今は認識も動作もモックです。画面には部品 1 個ごとに次のような 1 行が出て、同じ内容が `outputs/logs/` に JSONL で残ります。
+
+```
+#2 NG part=part_B label=LBL-X expected=LBL-B → return_left
+```
+
+実機で動かすときは `--real` を付けます（実機用の動作が入るまでは使えません）。
+
+## 構成
+
+```
+main.py          # CLI。設定を読んで部品を作り、pipeline に渡す
+pipeline.py      # 撮影 → 部品認識 → ラベル読み取り → 照合 → 動作再生
+camera/          # カメラ（今はモック）
+perception/      # 部品認識・OCR（今はモック）
+verification/    # 照合
+motion/          # 動作の再生（今はモック）
+configs/         # 設定（default.yaml）と紐づけ定義（label_map.yaml）
+tests/
+```
+
+本物の実装を足すときは、各フォルダにファイルを追加し、`main.py` の `build_*()` に分岐を 1 つ足して、`configs/default.yaml` で選びます。
 
 ## 安全について
 

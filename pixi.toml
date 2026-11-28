@@ -1,0 +1,20 @@
+[workspace]
+channels = ["conda-forge"]
+name = "g1-label-handover"
+platforms = ["osx-arm64", "linux-64", "linux-aarch64"]
+version = "0.1.0"
+
+[tasks]
+# python -m で直下を import できるようにする
+test = "python -m pytest tests -q"
+# モックのシナリオを 1 周して終了
+demo = "python main.py --auto"
+# Enter で 1 個ずつ処理（q で終了）
+start = "python main.py"
+
+[dependencies]
+python = "==3.11.18"
+numpy = "==2.4.6"
+opencv = "==5.1.0"
+pyyaml = { version = "==6.0.3", build = "*_3" }
+pytest = "==9.2.0"
