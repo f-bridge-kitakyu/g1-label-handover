@@ -45,6 +45,19 @@ flowchart LR
 - **Perception + verification choose _which_ clip to replay.** Steps 2–4 are perception and logic. Step 5 replays one of the two clips.
 - **Mapping definition lives in config, not code.** It is a table of part name → correct label text (`configs/label_map.yaml`; dummy until #6 K1).
 - **Teleop data arrives late.** Until it arrives, motion is a mock behind the motion interface. Build and test everything else against the mock first. Do not block on motion data.
+- **Current clips are taught by hand.** Both clips were recorded by moving the arm by hand (`robot/arm_clip.py teach`) and are replayed through `rt/arm_sdk`. The legs stay with the G1 controller. Both pushes use the left hand only.
+  - `configs/g1.yaml` maps `hand_over_right` → `push_right` and `return_left` → `push_left`.
+  - The recordings are committed in `motion/clips/` (`arm_clip.clip_dir`), so a fresh clone replays the same motion.
+  - `robot/` (`arm_clip.py`, `robot_actions.py`, `safety.py`, `mode_switch.py`) needs `unitree_sdk2py` and CycloneDDS. It runs with the Python of the hackathon environment `humanoid_hackathon_env` (`arm_clip.env_dir`), not this repo's environments.
+  - `motion/arm_clip_player.py` runs `robot/arm_clip.py play <clip> --clips-dir motion/clips` as a subprocess. `pixi run g1 arm …` (`g1.py`) runs it by hand.
+  - To re-teach a clip, follow `docs/g1_setup.md`「腕の動きを記録し直す（再学習）」, then merge the changed JSON through a PR. Re-teaching under the same name needs no config change.
+- **Perception on the real G1** (`configs/g1.yaml`):
+  - `part_detector: yolo` with the team's YOLO11n (`perception/models/parts_yolo11n.pt`, classes 0 green / 1 black / 2 white).
+    - `yolo.backend: numpy` runs it with NumPy only (`perception/yolo_numpy.py`) in the default environment. That loader whitelists names and never executes pickle code.
+    - `backend: ultralytics` runs it in the `vision` environment.
+  - `label_reader: digit` reads the handwritten number on the blue sticky note inside the part's box (`detector.box_for`). It matches templates in `perception/models/label_digits.json`. `paddleocr` also works in the `vision` environment.
+  - `configs/label_map_g1.yaml` maps class_id → label digits: 0 = 1, 1 = 2, 2 = 3 (from the reference photo).
+  - `inspection_roi` limits detection to the inspection position, so a part that was already pushed aside is ignored.
 
 ### Recording Conditions
 
@@ -82,11 +95,11 @@ Motion data arrives late, so motion work comes last. Phases 1–3 run with the m
 | Language | Python 3.11 | Decided |
 | Environment | Pixi (conda-forge) | Decided |
 | Robot | Unitree G1 | Decided |
-| Camera | G1 head camera | Decided |
+| Camera | G1 head camera, streamed from PC2 as MJPEG (`camera/pc2/cam_stream.py`) and received by `camera/unitree_live.py` | Decided |
 | Hand | 5-finger hand, held in a fixed pose (push only) | Decided |
-| Teleop recording / replay | TBD (data arrives later; format checked in #5 B1. Candidates: `xr_teleoperate`, LeRobot dataset format) | **TBD** |
-| Part recognition | Object detection (YOLO). Trial: `yolo26n.pt` pretrained on COCO (not trained on our parts) | Decided (model TBD) |
-| Label recognition | OCR. Trial: PaddleOCR (PP-OCRv6 small) on the part's box crop, digits only | Decided (engine TBD, #7 C4) |
+| Teleop recording / replay | Hand-taught keyframe clips (`robot/arm_clip.py`, `rt/arm_sdk`, run with the `humanoid_hackathon_env` Python), replayed by `motion/arm_clip_player.py`. Teleop data may replace them later (#5 B1) | Decided (for now) |
+| Part recognition | Object detection (YOLO). Real G1: YOLO11n trained on our parts (`perception/models/parts_yolo11n.pt`, NumPy or ultralytics). Image trial: `yolo26n.pt` pretrained on COCO | Decided |
+| Label recognition | Real G1: handwritten number on the blue sticky note, template matching (`perception/digit_label_reader.py`). OCR: PaddleOCR (PP-OCRv6 small) on the part's box crop, digits only | Decided (engine TBD, #7 C4) |
 
 Update this table when a TBD item is decided.
 
@@ -97,17 +110,25 @@ Flat layout: no `src/` and no package-name folder. Run everything from the repo 
 ```
 g1-label-handover/
 ├── main.py            # CLI: reads config, builds components (mock or real), passes them to Pipeline
+├── g1.py              # G1 tools: `g1 check` (connection), `g1 image` (perception on saved images), `g1 arm / mode / battery`
 ├── pipeline.py        # flow: capture → detect → read → verify → play
-├── camera/            # mock.py (black image), image_files.py (saved images). Real head camera goes here
-├── perception/        # mock.py, yolo_detector.py (part → class_id), paddle_ocr_reader.py (label → digits)
+├── camera/            # mock.py (black image), image_files.py (saved images), unitree_live.py (head camera live video)
+│   └── pc2/           # cam_stream.py / find_camera.py: run on the G1's PC2, not in this environment
+├── perception/        # mock.py, yolo_detector.py (part → class_id) + yolo_numpy.py, paddle_ocr_reader.py / digit_label_reader.py (label → digits)
+│   └── models/        # parts_yolo11n.pt, label_digits.json (committed; see MODELS.md)
 ├── verification/      # verify.py: load_label_map() + verify()
-├── motion/            # mock.py (logs the clip name). Real teleop replay goes here
+├── motion/            # mock.py (logs the clip name), arm_clip_player.py (replays the recorded arm clips)
+│   └── clips/         # push_right.json / push_left.json: the hand-taught arm clips (committed)
+├── robot/             # arm_clip.py, robot_actions.py, safety.py, mode_switch.py (need unitree_sdk2py)
 ├── configs/
 │   ├── default.yaml   # which implementation to use, mock scenario, paths
 │   ├── label_map.yaml # mapping definition (dummy until #6 K1)
 │   ├── images.yaml    # saved images → YOLO + PaddleOCR (motion = mock)
-│   └── label_map_coco.yaml # mapping for images.yaml: COCO class_id → label digits
+│   ├── label_map_coco.yaml # mapping for images.yaml: COCO class_id → label digits
+│   ├── g1.yaml        # real G1: live head camera + YOLO11n + label digits + recorded arm clips
+│   └── label_map_g1.yaml # mapping for g1.yaml: 0 green = 1, 1 black = 2, 2 white = 3
 ├── scripts/           # make_sample_images.py (sample images for images.yaml)
+├── docs/              # g1_setup.md: connect to the G1 and run the use case end to end
 ├── tests/
 ├── data/              # captured / sample images (git-ignored)
 ├── weights/           # downloaded YOLO / PaddleOCR models (git-ignored)
@@ -126,7 +147,16 @@ pixi run python main.py --config <file> [--auto] [--real] [--log-dir <dir>]
 
 pixi run -e vision samples   # write sample images to data/samples/
 pixi run -e vision images    # judge each image in data/samples/ with YOLO + PaddleOCR (configs/images.yaml)
+
+pixi run live         # view the G1 head camera (PC2 must run camera/pc2/cam_stream.py)
+pixi run clips        # check the registered arm clips (the robot does not move)
+pixi run g1 check     # check the connection to the G1 step by step (the robot does not move)
+pixi run g1 image <image> [--save out.jpg]   # run the configs/g1.yaml perception on a saved image
+pixi run g1 arm status | reset --real | play <clip> --real --speed 0.5 | teach <clip> --real
+pixi run python main.py --config configs/g1.yaml --real   # real G1 (Enter = one part)
 ```
+
+Connecting to the G1 (LAN, PC2 camera, modes) and running the use case end to end: `docs/g1_setup.md`.
 
 With `configs/images.yaml`, YOLO looks only for the class_ids in the mapping definition (people and other objects are ignored), PaddleOCR reads the crop of that part's box, and the largest digit text is taken as the label. Models download to `weights/` on first use.
 
@@ -168,6 +198,9 @@ Motion other than `mock` runs only with `--real`, and `--real` asks for confirma
 - PR body starts with `Closes #<issue_number>`
 - One commit per logical unit
 - Never commit `.env`, recorded data, or model weights (see `.gitignore`)
+  - Exception: the hand-taught arm clips in `motion/clips/*.json` are committed so the whole team replays the same motion. They are a few KB of joint angles with no confidential data.
+  - Exception: the team's part-detection weights and label templates in `perception/models/` (`!perception/models/*.pt` in `.gitignore`) are committed for the same reason. They are about 5.5 MB with no confidential data. Ultralytics-trained weights fall under AGPL-3.0, so check before distributing outside the team.
+  - A changed clip or model goes through a PR like code. Replay a changed clip at speed 0.5 first.
 
 ### Testing
 - Run with `pixi run test`. Tests must run without the robot (use mocks or saved images).
@@ -182,3 +215,5 @@ Motion other than `mock` runs only with `--real`, and `--real` asks for confirma
 - The robot pushes parts toward the person on the right. Keep push distance and speed low, and stop at the handover zone.
 - Test new or edited motion clips at reduced speed first.
 - Dry-run (mock motion) is the default. Real motion runs only with `--real`, after a confirmation prompt.
+- Real motion goes through `robot/arm_clip.py`. It never commands the legs. It moves the arms to the recorded start pose first. It stops and backs off on contact. It stops and announces when the battery is at 20% or less. `main.py` stops the run on any non-zero exit.
+- Before a real run, reset the arm pose (`pixi run g1 arm reset --real`) and do not push on the robot's body. A shifted body makes the replay miss the part.

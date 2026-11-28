@@ -33,12 +33,18 @@ flowchart LR
 
 ## 仕組み
 
-- **動作はテレオペの記録を再生します。** 記録する動作は通しで 2 本です。
+- **動作は記録した腕の動きを再生します。** 記録する動作は通しで 2 本です。
   - `hand_over_right`: 待機 → 部品を右へ押し出す → 待機
   - `return_left`: 待機 → 部品を左へ押し戻す → 待機
 - **手は 5 指ですが、指はほぼ動かしません。** 手で部品を押すだけです。
+- **今の 2 本は、手で腕を動かして教えた動きです。** どちらも左手で押します。
+  - `hand_over_right` ← `push_right`（右へ押し出す）
+  - `return_left` ← `push_left`（左へ押し戻す）
+  - 記録は `motion/clips/` に入っているので、clone すればそのまま再生できます。登録は `configs/g1.yaml` に書きます。
+- **実機では、チームで学習した YOLO11n で部品を見分けます**（0 green / 1 black / 2 white）。重みは `perception/models/` にあり、既定の環境のまま NumPy で動きます。
+- **ラベルは、部品の枠の中の水色の付箋に手書きした番号（1 / 2 / 3）を、見本の字と比べて読みます。** PaddleOCR（vision の環境）でも読めます。
 - **照合の結果で、どちらの動作を再生するかを決めます。**
-- **紐づけ定義（部品 → 正しいラベル）は設定ファイルで管理します。**
+- **紐づけ定義（部品 → 正しいラベル）は設定ファイルで管理します。** 実機用は `configs/label_map_g1.yaml`（0 green = 1、1 black = 2、2 white = 3）です。
 - 認識や読み取りに失敗したとき、または自信がないときは「不一致」として左へ押し戻します（仮の方針）。
 
 ### テレオペで記録する人へ（記録条件）
@@ -77,11 +83,11 @@ flowchart LR
 | ロボット | Unitree G1 |
 | 言語 | Python 3.11 |
 | 環境 | Pixi（conda-forge） |
-| カメラ | G1 の頭部カメラ |
+| カメラ | G1 の頭部カメラ（PC2 が MJPEG で配信し、`camera/unitree_live.py` が受け取る） |
 | ハンド | 5 指（指は固定し、押すだけ） |
-| 部品認識 | 物体検出（YOLO）。試作は COCO で学習済みの `yolo26n.pt`（部品での学習はまだ） |
-| ラベル認識 | OCR。試作は PaddleOCR で、部品の枠を切り抜いて数字を読む（エンジンは未定） |
-| テレオペ記録・再生 | 未定（データが届いてから形式を確認） |
+| 部品認識 | 物体検出（YOLO）。実機はチームで学習した YOLO11n（`perception/models/parts_yolo11n.pt`。NumPy でも ultralytics でも動く）。画像で試す設定は COCO で学習済みの `yolo26n.pt` |
+| ラベル認識 | 実機は付箋の手書きの番号を見本の字と照合（`perception/digit_label_reader.py`）。PaddleOCR で部品の枠を切り抜いて数字を読むこともできる |
+| テレオペ記録・再生 | 手で教えた動きを再生（`robot/arm_clip.py`、`rt/arm_sdk`。unitree_sdk2py は配布環境の Python で動かす） |
 
 ## セットアップと使い方
 
@@ -98,14 +104,34 @@ pixi install       # 初回だけ。環境は .pixi/ に作られる
 | `pixi run demo` | モックのシナリオ（一致 1 件・不一致 4 件）を 1 周して終了 |
 | `pixi run start` | Enter で 1 個ずつ処理、`q` で終了 |
 | `pixi run test` | テスト（ロボットなしで動く） |
+| `pixi run live` | G1 の頭部カメラのライブ映像を見る（`q` 終了、`s` 静止画、`r` 検査位置を囲む） |
+| `pixi run clips` | 腕の動きの登録を確かめる（G1 は動かない） |
+| `pixi run g1 check` | G1 とつながっているかを順に確かめる（G1 は動かない） |
+| `pixi run g1 image <画像>` | 保存した画像で、実機の設定の部品認識・ラベル読み取りを試す |
+| `pixi run g1 arm …` | 腕のツール（`status` / `reset` / `play` / `teach` / `show` / `edit` など） |
+| `pixi run g1 mode status` / `pixi run g1 battery` | G1 のモード・電池の残量を見る（G1 は動かない） |
 
-今は認識も動作もモックです。画面には部品 1 個ごとに次のような 1 行が出て、同じ内容が `outputs/logs/` に JSONL で残ります。
+`demo` と `start` はモック（`configs/default.yaml`）で動きます。画面には部品 1 個ごとに次のような 1 行が出て、同じ内容が `outputs/logs/` に JSONL で残ります。
 
 ```
 #2 NG part=part_B label=LBL-X expected=LBL-B → return_left
 ```
 
-実機で動かすときは `--real` を付けます（実機用の動作が入るまでは使えません）。
+### 実機の G1 で動かす
+
+G1 とのつなぎ方から、通しで動かすまでの手順は [docs/g1_setup.md](docs/g1_setup.md) にあります。腕の動きを記録し直す手順（再学習）も、同じ文書にあります。要点は次のとおりです。
+
+1. Mac と G1 を有線 LAN でつなぎ、Mac の IP を `192.168.123.99` にする。
+2. G1 をレギュラーモードで立たせ、PC2 で `camera/pc2/cam_stream.py` を動かす。
+3. `pixi run g1 check` で、つながっているかを確かめる。
+4. `pixi run live` で、検査位置（`inspection_roi`）を合わせる。
+5. `pixi run g1 arm reset --real` で、腕の姿勢をリセットする。
+6. 次のコマンドで動かす。部品を置いて Enter を押すたびに 1 個ずつ判定し、押し出すか押し戻します。`q` で終わります。
+   ```bash
+   pixi run python main.py --config configs/g1.yaml --real
+   ```
+
+カメラの映像が届かない・腕が当たった・電池が少ない、のときは、その場で止まります。
 
 ### 画像で試す（YOLO + PaddleOCR）
 
@@ -132,12 +158,15 @@ pixi run -e vision images    # data/samples/ の画像を 1 枚ずつ判定す�
 ```
 main.py          # CLI。設定を読んで部品を作り、pipeline に渡す
 pipeline.py      # 撮影 → 部品認識 → ラベル読み取り → 照合 → 動作再生
-camera/          # カメラ（モック、保存した画像）
-perception/      # 部品認識（モック、YOLO）・ラベル読み取り（モック、PaddleOCR）
+g1.py            # G1 の接続の確認（g1 check）、画像で試す（g1 image）、robot/ のツールの入り口
+camera/          # カメラ（モック、保存した画像、頭部カメラのライブ映像。pc2/ に PC2 で動かす配信）
+perception/      # 部品認識（モック、YOLO）・ラベル読み取り（モック、PaddleOCR、手書きの番号）。models/ に重みと見本
 verification/    # 照合
-motion/          # 動作の再生（今はモック）
-configs/         # 設定（default.yaml、images.yaml）と紐づけ定義（label_map.yaml、label_map_coco.yaml）
+motion/          # 動作の再生（モック、記録した腕の動き）。clips/ に記録
+robot/           # G1 とつなぐツール（arm_clip.py ほか）。配布環境の Python で動かす
+configs/         # 設定（default.yaml、images.yaml、実機用の g1.yaml）と紐づけ定義（label_map*.yaml）
 scripts/         # サンプル画像を作るスクリプト
+docs/            # G1 とつないで動かす手順（g1_setup.md）
 tests/
 ```
 
@@ -147,7 +176,8 @@ tests/
 
 - 左右の作業者はロボットの手が届く範囲にいます。実機の G1 を動かす前に、両隣の作業者に声をかけ、非常停止（リモコン）をすぐ使えることを必ず確認してください。
 - ロボットは右の作業者に向けて部品を押し出します。押し出す距離と速度は抑えてください。
-- 新しい動作は、まず低速で試してください。
+- 新しい動作は、まず低速で試してください（`configs/g1.yaml` の `speed` は 0.5）。
+- 実機の腕の動きは `robot/arm_clip.py` を通して送ります。脚には命令を送りません。当たったら止めて戻ります。電池が 20% 以下なら止めて知らせます。
 
 ## 開発ルール
 
