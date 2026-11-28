@@ -3,6 +3,7 @@
 使い方:
     python main.py            # Enter で 1 個処理 / q で終了
     python main.py --auto     # モックのシナリオを 1 周して終了
+    python main.py --config configs/images.yaml --auto   # 保存した画像を YOLO + PaddleOCR で判定
     python main.py --real     # 実機（実機用の動作が入るまでは使えない）
 """
 
@@ -30,22 +31,48 @@ def build_camera(cfg: dict):
         from camera.mock import MockCamera
 
         return MockCamera()
+    if cfg["camera"] == "images":
+        from camera.image_files import ImageFileCamera
+
+        return ImageFileCamera(resolve(cfg["images"]["dir"]))
     raise ValueError(f"未対応のカメラ: {cfg['camera']}")
 
 
-def build_detector(cfg: dict):
+def build_detector(cfg: dict, label_map: dict[str, str]):
     if cfg["part_detector"] == "mock":
         from perception.mock import MockPartDetector
 
         return MockPartDetector([s["part"] for s in cfg["mock"]["scenario"]])
+    if cfg["part_detector"] == "yolo":
+        from perception.yolo_detector import YoloPartDetector, class_ids_from_label_map
+
+        use_os_trust_store()
+        return YoloPartDetector(
+            str(resolve(cfg["yolo"]["weights"])),
+            classes=class_ids_from_label_map(label_map),
+            min_confidence=cfg["yolo"]["min_confidence"],
+        )
     raise ValueError(f"未対応の部品認識: {cfg['part_detector']}")
 
 
-def build_reader(cfg: dict):
+def build_reader(cfg: dict, detector):
     if cfg["label_reader"] == "mock":
         from perception.mock import MockLabelReader
 
         return MockLabelReader([s["label"] for s in cfg["mock"]["scenario"]])
+    if cfg["label_reader"] == "paddleocr":
+        from perception.paddle_ocr_reader import PaddleOcrLabelReader
+
+        use_os_trust_store()
+        ocr = cfg["paddleocr"]
+        return PaddleOcrLabelReader(
+            detector,  # 部品の枠で切り抜いてから読む
+            str(resolve(ocr["model_dir"])),
+            det_model=ocr["det_model"],
+            rec_model=ocr["rec_model"],
+            min_confidence=ocr["min_confidence"],
+            margin=ocr["margin"],
+        )
     raise ValueError(f"未対応のラベル読み取り: {cfg['label_reader']}")
 
 
@@ -64,6 +91,25 @@ def resolve(path: str) -> Path:
     """相対パスはリポジトリ直下から解決する"""
     p = Path(path)
     return p if p.is_absolute() else ROOT / p
+
+
+def use_os_trust_store() -> None:
+    """モデルのダウンロード用。truststore が入っていれば、HTTPS を OS の証明書ストアで検証する
+
+    社内ネットワークで通信が検査されていても、証明書エラーにならないようにする。
+    """
+    try:
+        import truststore
+    except ImportError:
+        return
+    truststore.inject_into_ssl()
+
+
+def auto_total(cfg: dict, camera) -> int:
+    """--auto で処理する個数: 画像のカメラなら全画像、それ以外はモックのシナリオを 1 周"""
+    if cfg["camera"] == "images":
+        return len(camera.paths)
+    return len(cfg["mock"]["scenario"])
 
 
 def format_result(n: int, result: dict) -> str:
@@ -90,7 +136,7 @@ def parse_args(argv):
     parser.add_argument(
         "--auto",
         action="store_true",
-        help="Enter を待たずにモックのシナリオを 1 周して終了",
+        help="Enter を待たずにモックのシナリオ（画像のカメラなら全画像）を 1 周して終了",
     )
     parser.add_argument("--real", action="store_true", help="実機で動かす")
     parser.add_argument("--log-dir", help="ログの出力先（設定ファイルより優先）")
@@ -116,12 +162,15 @@ def main(argv: list[str] | None = None) -> int:
         print("中止しました")
         return 1
 
+    label_map = load_label_map(resolve(cfg["label_map"]))
+    camera = build_camera(cfg)
+    detector = build_detector(cfg, label_map)
     pipeline = Pipeline(
-        camera=build_camera(cfg),
-        detector=build_detector(cfg),
-        reader=build_reader(cfg),
+        camera=camera,
+        detector=detector,
+        reader=build_reader(cfg, detector),
         motion=build_motion(cfg),
-        label_map=load_label_map(resolve(cfg["label_map"])),
+        label_map=label_map,
     )
 
     log_dir = Path(args.log_dir) if args.log_dir else resolve(cfg["log_dir"])
@@ -130,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     log_path = log_dir / f"{datetime.now():%Y%m%d-%H%M%S-%f}.jsonl"
 
     if args.auto:
-        total = len(cfg["mock"]["scenario"])
+        total = auto_total(cfg, camera)
     else:
         total = None
         print("Enter で 1 個処理 / q で終了")

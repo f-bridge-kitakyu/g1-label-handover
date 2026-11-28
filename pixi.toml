@@ -18,3 +18,29 @@ numpy = "==2.4.6"
 opencv = "==5.1.0"
 pyyaml = { version = "==6.0.3", build = "*_3" }
 pytest = "==9.2.0"
+
+# ---- vision: 保存した画像を YOLO + PaddleOCR で判定する（configs/images.yaml）----
+# 重いので demo / test の環境には入れない。PaddleX が numpy<2.4 を求めるので、既定の環境とは別に解く。
+# PaddlePaddle は linux-aarch64 向けを PyPI で配っていないので、2 つの OS だけ
+[feature.vision]
+platforms = ["osx-arm64", "linux-64"]
+
+[feature.vision.dependencies]
+python = "==3.11.18"
+
+[feature.vision.pypi-dependencies]
+ultralytics = "==8.4.220"
+paddlepaddle = "==3.3.1"
+paddleocr = "==3.7.0"
+# ultralytics と PaddleX がそれぞれ cv2 を入れるので、同じ版にそろえる（PaddleX が 4.10.0.84 を指定）
+opencv-python = "==4.10.0.84"
+opencv-contrib-python = "==4.10.0.84"
+
+[feature.vision.tasks]
+# サンプル画像を data/samples/ に作る
+samples = "python scripts/make_sample_images.py"
+# data/samples/ の画像を 1 枚ずつ判定して終了（動作はモック）
+images = "python main.py --config configs/images.yaml --auto"
+
+[environments]
+vision = { features = ["vision"], no-default-feature = true }

@@ -85,8 +85,8 @@ Motion data arrives late, so motion work comes last. Phases 1–3 run with the m
 | Camera | G1 head camera | Decided |
 | Hand | 5-finger hand, held in a fixed pose (push only) | Decided |
 | Teleop recording / replay | TBD (data arrives later; format checked in #5 B1. Candidates: `xr_teleoperate`, LeRobot dataset format) | **TBD** |
-| Part recognition | Object detection (YOLO or similar) | Decided (model TBD) |
-| Label recognition | OCR (engine TBD) | Decided (engine TBD) |
+| Part recognition | Object detection (YOLO). Trial: `yolo26n.pt` pretrained on COCO (not trained on our parts) | Decided (model TBD) |
+| Label recognition | OCR. Trial: PaddleOCR (PP-OCRv6 small) on the part's box crop, digits only | Decided (engine TBD, #7 C4) |
 
 Update this table when a TBD item is decided.
 
@@ -98,14 +98,19 @@ Flat layout: no `src/` and no package-name folder. Run everything from the repo 
 g1-label-handover/
 ├── main.py            # CLI: reads config, builds components (mock or real), passes them to Pipeline
 ├── pipeline.py        # flow: capture → detect → read → verify → play
-├── camera/            # mock.py (black image). Real head camera goes here
-├── perception/        # mock.py (scripted results). Real part detector / OCR go here
+├── camera/            # mock.py (black image), image_files.py (saved images). Real head camera goes here
+├── perception/        # mock.py, yolo_detector.py (part → class_id), paddle_ocr_reader.py (label → digits)
 ├── verification/      # verify.py: load_label_map() + verify()
 ├── motion/            # mock.py (logs the clip name). Real teleop replay goes here
 ├── configs/
 │   ├── default.yaml   # which implementation to use, mock scenario, paths
-│   └── label_map.yaml # mapping definition (dummy until #6 K1)
+│   ├── label_map.yaml # mapping definition (dummy until #6 K1)
+│   ├── images.yaml    # saved images → YOLO + PaddleOCR (motion = mock)
+│   └── label_map_coco.yaml # mapping for images.yaml: COCO class_id → label digits
+├── scripts/           # make_sample_images.py (sample images for images.yaml)
 ├── tests/
+├── data/              # captured / sample images (git-ignored)
+├── weights/           # downloaded YOLO / PaddleOCR models (git-ignored)
 ├── outputs/logs/      # one JSONL file per run (git-ignored)
 └── pixi.toml
 ```
@@ -118,7 +123,12 @@ pixi run demo         # run the mock scenario once (1 match, 4 mismatches) and e
 pixi run start        # Enter = process one part, q = quit
 pixi run test         # unit tests (no robot needed)
 pixi run python main.py --config <file> [--auto] [--real] [--log-dir <dir>]
+
+pixi run -e vision samples   # write sample images to data/samples/
+pixi run -e vision images    # judge each image in data/samples/ with YOLO + PaddleOCR (configs/images.yaml)
 ```
+
+With `configs/images.yaml`, YOLO looks only for the class_ids in the mapping definition (people and other objects are ignored), PaddleOCR reads the crop of that part's box, and the largest digit text is taken as the label. Models download to `weights/` on first use.
 
 Each part prints one line (e.g. `#2 NG part=part_B label=LBL-X expected=LBL-B → return_left`) and is appended to `outputs/logs/<timestamp>.jsonl`. On any camera or motion error the run stops, because the robot state is unknown.
 
@@ -131,6 +141,7 @@ Each part prints one line (e.g. `#2 NG part=part_B label=LBL-X expected=LBL-B �
   - motion: `play(clip)` with `"hand_over_right"` / `"return_left"`
 - Return `None` when unsure. `verify()` turns `None` into mismatch (push left). Perception exceptions are also treated as `None`.
 - `pipeline.py` never imports components. `main.py` builds them and passes them in.
+- A reader that needs the part's box gets the detector in its constructor and calls `detector.box_for(image)`. `box_for()` reuses the box from the last `detect()` on the same image, so `pipeline.py` and the method names stay the same.
 - Stateful components (camera, models, robot connection) are classes. Stateless logic (`verify`) is a function.
 - Each folder has an empty `__init__.py`, so local folders win over installed packages with the same name.
 
@@ -147,6 +158,7 @@ Motion other than `mock` runs only with `--real`, and `--real` asks for confirma
 ### Environment
 - Pixi (conda-forge), Python 3.11. The environment lives in `.pixi/` (git-ignored). Never install into the global Python.
 - Platforms: osx-arm64, linux-64, linux-aarch64. Commit `pixi.lock`.
+- Heavy vision packages (YOLO, PaddleOCR) live only in the `vision` environment (`pixi run -e vision ...`). It is solved without the default feature because PaddleX needs `numpy<2.4`, uses PyPI packages, and supports osx-arm64 and linux-64 only (no PaddlePaddle wheel for linux-aarch64).
 - Add packages via `/install <package>` (supply-chain check), then `pixi add` with an exact version (`==x.y.z`). No version ranges.
 
 ### Git

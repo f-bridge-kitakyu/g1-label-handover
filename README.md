@@ -79,8 +79,8 @@ flowchart LR
 | 環境 | Pixi（conda-forge） |
 | カメラ | G1 の頭部カメラ |
 | ハンド | 5 指（指は固定し、押すだけ） |
-| 部品認識 | 物体検出（YOLO など。モデルは未定） |
-| ラベル認識 | OCR（エンジンは未定） |
+| 部品認識 | 物体検出（YOLO）。試作は COCO で学習済みの `yolo26n.pt`（部品での学習はまだ） |
+| ラベル認識 | OCR。試作は PaddleOCR で、部品の枠を切り抜いて数字を読む（エンジンは未定） |
 | テレオペ記録・再生 | 未定（データが届いてから形式を確認） |
 
 ## セットアップと使い方
@@ -107,16 +107,37 @@ pixi install       # 初回だけ。環境は .pixi/ に作られる
 
 実機で動かすときは `--real` を付けます（実機用の動作が入るまでは使えません）。
 
+### 画像で試す（YOLO + PaddleOCR）
+
+保存した画像で、本物の部品認識とラベル読み取りを試せます（動作はモックのまま）。重いパッケージは `vision` 環境だけに入ります（osx-arm64 / linux-64）。
+
+```bash
+pixi run -e vision samples   # サンプル画像を data/samples/ に作る
+pixi run -e vision images    # data/samples/ の画像を 1 枚ずつ判定する
+```
+
+1. YOLO が部品を探し、class_id と枠（BBox）を出す。紐づけ定義にある class_id だけを探す（人などは無視する）
+2. 部品の枠で画像を切り抜き、PaddleOCR で数字を読む。いちばん大きく写っている数字をラベルとする
+3. 紐づけ定義（[configs/label_map_coco.yaml](configs/label_map_coco.yaml)、`class_id: "数字"`）と照合し、一致なら右・不一致なら左
+
+```
+[images] ok_12.jpg
+#4 OK part=5 label=12 expected=12 → hand_over_right
+```
+
+設定は [configs/images.yaml](configs/images.yaml) にあります。初回はモデルが `weights/` にダウンロードされます。今は部品で学習していないので、COCO のクラス（5 = バスなど）を部品の代わりにしています。
+
 ## 構成
 
 ```
 main.py          # CLI。設定を読んで部品を作り、pipeline に渡す
 pipeline.py      # 撮影 → 部品認識 → ラベル読み取り → 照合 → 動作再生
-camera/          # カメラ（今はモック）
-perception/      # 部品認識・OCR（今はモック）
+camera/          # カメラ（モック、保存した画像）
+perception/      # 部品認識（モック、YOLO）・ラベル読み取り（モック、PaddleOCR）
 verification/    # 照合
 motion/          # 動作の再生（今はモック）
-configs/         # 設定（default.yaml）と紐づけ定義（label_map.yaml）
+configs/         # 設定（default.yaml、images.yaml）と紐づけ定義（label_map.yaml、label_map_coco.yaml）
+scripts/         # サンプル画像を作るスクリプト
 tests/
 ```
 
