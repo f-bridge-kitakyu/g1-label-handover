@@ -1,0 +1,73 @@
+# ⚠ 実験的・実機未検証。motion/sim_motion_player.py の先頭の注意を読んでから使う
+# Working Sim のモーションデータ（.pkl）を G1 で再生する設定
+#
+# 使い方:
+#   # 設定と pkl の確認（G1 は動かない）
+#   pixi run python motion/sim_motion_player.py --config configs/g1_sim_motion.yaml
+#
+#   # 実機で1個ずつ処理（Enter で1個 / q で終了）
+#   pixi run python main.py --config configs/g1_sim_motion.yaml --real
+#
+#   # 自動で1周
+#   pixi run python main.py --config configs/g1_sim_motion.yaml --real --auto
+#
+# 流れ: 頭部カメラで撮る → 部品を見分ける（YOLO）→ 付箋番号を読む → 照合
+#       → 一致/不一致に関わらず Working Sim の動きを再生する（hand_over_right と return_left を同じ pkl にマップ）
+
+# どの実装を使うか
+camera: unitree_live     # 頭部カメラ（PC2 の配信）
+part_detector: yolo      # YOLO11n で部品を見分ける
+label_reader: digit      # 付箋の手書き番号を読む
+motion: sim_motion       # Working Sim の pkl を再生する（--real のときだけ）
+
+label_map: configs/label_map_g1.yaml
+log_dir: outputs/logs
+vote_seconds: 5
+announce: true
+first_pass: true
+
+# 検査位置（g1.yaml と同じ）
+inspection_roi: [0.4, 0.72, 0.56, 1.0]
+
+# G1 の中の PC（g1.yaml と同じ）
+connection:
+  pc1: 192.168.123.161
+  pc2: 192.168.123.164
+
+# 頭部カメラ（g1.yaml と同じ）
+unitree_live:
+  url: http://192.168.123.164:8080/stream
+  timeout_s: 5.0
+
+# 部品認識（g1.yaml と同じ）
+yolo:
+  weights: perception/models/parts_yolo11n.pt
+  backend: numpy
+  min_confidence: 0.3
+
+# ラベル読み取り（g1.yaml と同じ）
+digit_label:
+  templates: perception/models/label_digits.json
+  margin: 20
+  min_score: 0.7
+  min_margin: 0.1
+
+# Working Sim モーション再生（motion/sim_motion_player.py）
+sim_motion:
+  env_dir: ~/humanoid_hackathon_env  # unitree_sdk2py が入った配布環境
+  pkl_dir: motion/sim_clips          # pkl ファイルの置き場（リポジトリ相対）
+  interface: en7                     # G1 とつないだ有線 LAN（ifconfig で確認）
+  speed: 0.5                         # 再生速度の倍率（最初は遅く。上限 2.0）
+  kp: 60.0                           # 位置制御ゲイン（増やすと硬くなる）
+  kd: 1.5                            # 微分ゲイン（振動が出たら増やす）
+  timeout_s: 60.0                    # 1 回の再生タイムアウト（秒）
+  clips:
+    # 一致・不一致ともに同じ Working Sim の動きを再生する場合（1本しかない場合）:
+    hand_over_right: 2611290001_Working Sim_RobotMotion  # 一致 → 右へ
+    return_left: 2611290001_Working Sim_RobotMotion      # 不一致 → 左へ
+    # ↑ 動作を分けたい場合は別の pkl を録って名前を変える
+
+# ライブ映像で判定して声で知らせる（腕は動かさない）
+live_judge:
+  stable: 3
+  part_names: { "0": "緑", "1": "黒", "2": "白" }
