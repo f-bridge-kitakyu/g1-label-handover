@@ -154,7 +154,10 @@ pixi run g1 check     # check the connection to the G1 step by step (the robot d
 pixi run g1 image <image> [--save out.jpg]   # run the configs/g1.yaml perception on a saved image
 pixi run g1 arm status | reset --real | play <clip> --real --speed 0.5 | teach <clip> --real
 pixi run python main.py --config configs/g1.yaml --real   # real G1 (Enter = one part)
+pixi run python main.py --config configs/g1.yaml --dry    # same config, but the arm does not move (motion = mock, no --real)
 ```
+
+`--dry` swaps only the motion for the mock. Camera, perception, and verification follow the config, so a real config can be tried on the live head camera without moving the arm. `--dry` and `--real` cannot be used together.
 
 Connecting to the G1 (LAN, PC2 camera, modes) and running the use case end to end: `docs/g1_setup.md`.
 

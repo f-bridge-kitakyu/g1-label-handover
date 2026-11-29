@@ -113,6 +113,13 @@ flowchart LR
      ```
      付箋の字は、G1 から見て正しい向きにします（傾きは ±40 度まで）。太い黒のペンで大きく書きます。
    - **PaddleOCR で読みたいとき:** `configs/g1.yaml` の `label_reader` を `paddleocr` にします。そのうえで、vision の環境で動かします（`pixi run -e vision python main.py --config configs/g1.yaml --real`）。初回はモデルのダウンロードが要ります。
+4. **腕を動かさずに、ライブ映像で判定を試す。** 実機と同じ設定のまま、腕だけを止めて通しの流れを動かします。`--real` も確認も要りません。
+   ```bash
+   pixi run python main.py --config configs/g1.yaml --dry
+   ```
+   - 部品を置いて Enter を押すと、判定の 1 行が出ます（例: `#1 OK part=0 label=1 expected=1 → hand_over_right`）。腕は動かず、`[mock] 動作を再生: …` と出るだけです。
+   - 部品は押し出されないので、置き方やラベルを変えて何回でも続けて試せます。
+   - 通しで失敗したときは、まずこれで判定が正しいかを確かめます。判定が正しければ、原因は腕の動きです。
 
 ## 4. 動かす
 
