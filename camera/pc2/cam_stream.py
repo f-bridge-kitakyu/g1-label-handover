@@ -13,6 +13,7 @@
 """
 
 import argparse
+import signal
 import sys
 import threading
 import time
@@ -42,11 +43,12 @@ cap.set(cv2.CAP_PROP_FRAME_HEIGHT, a.height)
 if not cap.isOpened():
     sys.exit(f"camera {a.device} open failed")
 jpg = None
+stop = threading.Event()  # Ctrl+C で止めるとき、カメラを放してから終わる
 
 
 def grab():
     global jpg
-    while True:
+    while not stop.is_set():
         ok, f = cap.read()
         if ok:
             buf = cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, a.quality])[1]
@@ -55,7 +57,8 @@ def grab():
             time.sleep(0.5)
 
 
-threading.Thread(target=grab, daemon=True).start()
+grabber = threading.Thread(target=grab, daemon=True)
+grabber.start()
 
 
 class H(BaseHTTPRequestHandler):
@@ -93,4 +96,27 @@ class H(BaseHTTPRequestHandler):
 print(
     f"camera {a.device} ({a.width}x{a.height}) -> http://0.0.0.0:{a.port}/stream , /snapshot.jpg  (Ctrl+C to stop)"
 )
-ThreadingHTTPServer(("0.0.0.0", a.port), H).serve_forever()
+server = ThreadingHTTPServer(("0.0.0.0", a.port), H)
+server.daemon_threads = True
+
+
+def _stop_signal(signum, frame):
+    raise KeyboardInterrupt  # Ctrl+C と同じく、カメラを放してから終わる
+
+
+# kill（SIGTERM）や ssh が切れたとき（SIGHUP）も、カメラを放してから終わる。
+# nohup で動かしたとき（SIGHUP を無視する設定）は、ssh が切れても配信を続ける
+signal.signal(signal.SIGTERM, _stop_signal)
+if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
+    signal.signal(signal.SIGHUP, _stop_signal)
+try:
+    server.serve_forever()
+except KeyboardInterrupt:
+    pass
+finally:
+    # カメラを読んでいる途中で終わると、カメラが固まって次に開けなくなることがある
+    stop.set()
+    server.server_close()
+    grabber.join(timeout=3)
+    cap.release()
+    print("stopped (camera released)")

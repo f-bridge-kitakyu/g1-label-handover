@@ -81,6 +81,8 @@ def write_real_config(path, env):
     """configs/g1.yaml のうち、カメラと認識はモック、動作は arm_clip（代わり）にする"""
     cfg = yaml.safe_load((ROOT / "configs" / "g1.yaml").read_text(encoding="utf-8"))
     cfg.update(camera="mock", part_detector="mock", label_reader="mock")
+    # モックのシナリオは 1 枚 = 1 件なので、多数決と声は使わない（それぞれ別のテストで確かめる）
+    cfg.update(vote_seconds=0, announce=False, first_pass=False)
     cfg["label_map"] = str(ROOT / "configs" / "label_map_g1.yaml")
     # 一致 → 右へ押し出す（push_right）、不一致 → 左へ押し戻す（push_left）
     cfg["mock"] = {"scenario": [{"part": "0", "label": "1"}, {"part": "1", "label": "3"}]}
@@ -188,3 +190,89 @@ def test_build_camera_unitree_live():
         assert camera.url == "http://127.0.0.1:9/stream"
     finally:
         camera.close()
+
+
+def test_step_moves_only_after_operator_confirms(tmp_path, monkeypatch, capsys):
+    """--step: 判定を知らせてから、Enter で動かす・n で動かさない"""
+    from motion.mock import MockMotionPlayer
+
+    motion = MockMotionPlayer()
+    monkeypatch.setattr(main, "build_motion", lambda cfg: motion)
+    answers = iter(["", "", "", "n", "q"])  # 1 個目: 判定 → 動かす / 2 個目: 判定 → 動かさない / 終わり
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    assert main.main(["--step", "--log-dir", str(tmp_path)]) == 0
+    assert motion.played == [MATCH_CLIP]  # 2 個目は動かしていない
+    (log,) = tmp_path.glob("*.jsonl")
+    records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [(r["clip"], r["moved"]) for r in records] == [(MATCH_CLIP, True), (MISMATCH_CLIP, False)]
+    assert all("_image" not in r for r in records)
+    images = sorted(p.name for p in (tmp_path / f"{log.stem}_images").glob("*.jpg"))
+    assert images == [f"01_{MATCH_CLIP}.jpg", f"02_{MISMATCH_CLIP}.jpg"]
+    out = capsys.readouterr().out
+    assert "まだ動かしていません" in out and "右へ押し出します" in out and "左へ押し戻します" in out
+
+
+def test_step_is_refused_with_auto(tmp_path):
+    with pytest.raises(SystemExit):
+        main.main(["--step", "--auto", "--log-dir", str(tmp_path)])
+
+
+def test_announce_speaks_before_moving(tmp_path, monkeypatch):
+    """設定の announce: true なら、判定を声で知らせてから腕を動かす"""
+    from motion.mock import MockMotionPlayer
+
+    order = []
+
+    class Motion(MockMotionPlayer):
+        def play(self, clip):
+            order.append(("move", clip))
+
+    class FakeSpeaker:
+        def __init__(self, *a, **k):
+            pass
+
+        def say(self, text):
+            order.append(("say", text))
+
+    import camera.live_judge
+
+    monkeypatch.setattr(camera.live_judge, "Speaker", FakeSpeaker)
+    monkeypatch.setattr(main, "build_motion", lambda cfg: Motion())
+    cfg = yaml.safe_load(open(ROOT / "configs" / "default.yaml", encoding="utf-8"))
+    cfg["announce"] = True
+    path = tmp_path / "announce.yaml"
+    path.write_text(yaml.safe_dump(cfg, allow_unicode=True), encoding="utf-8")
+    monkeypatch.chdir(ROOT)
+    assert main.main(["--config", str(path), "--auto", "--log-dir", str(tmp_path)]) == 0
+    assert order[:4] == [
+        ("say", "確認OK。梱包へ送ります。"),
+        ("move", MATCH_CLIP),
+        ("say", "ラベルが違います。貼り直しに戻します。"),
+        ("move", MISMATCH_CLIP),
+    ]
+    assert ("say", "ラベルを読めません。貼り直しに戻します。") in order
+    assert ("say", "部品が見えません。貼り直しに戻します。") in order
+
+
+def test_g1_config_votes_and_announces_for_the_demo():
+    cfg = yaml.safe_load((ROOT / "configs" / "g1.yaml").read_text(encoding="utf-8"))
+    assert 0 < cfg["vote_seconds"] <= 5 and cfg["announce"] is True
+
+
+def test_first_pass_pushes_first_item_right_and_keeps_judgment(tmp_path, monkeypatch, capsys):
+    """--first-pass: 1 件目は判定にかかわらず右へ。2 件目からは判定どおり。もとの判定はログに残す"""
+    from motion.mock import MockMotionPlayer
+
+    motion = MockMotionPlayer()
+    monkeypatch.setattr(main, "build_motion", lambda cfg: motion)
+    cfg = yaml.safe_load(open(ROOT / "configs" / "default.yaml", encoding="utf-8"))
+    cfg["mock"]["scenario"] = [{"part": "part_B", "label": "LBL-X"}, {"part": "part_B", "label": "LBL-X"}]
+    path = tmp_path / "first.yaml"
+    path.write_text(yaml.safe_dump(cfg, allow_unicode=True), encoding="utf-8")
+    assert main.main(["--config", str(path), "--auto", "--first-pass", "--log-dir", str(tmp_path)]) == 0
+    assert motion.played == [MATCH_CLIP, MISMATCH_CLIP]
+    (log,) = tmp_path.glob("*.jsonl")
+    first, second = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert first["ok"] and first["forced"] == main.FIRST_PASS and first["judged"]["ok"] is False
+    assert not second["ok"] and "forced" not in second
+    assert "1件目は合格扱い" in capsys.readouterr().out

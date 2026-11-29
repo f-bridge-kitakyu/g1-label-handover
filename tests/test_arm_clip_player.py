@@ -24,8 +24,14 @@ def test_g1_config_registers_push_clips():
     with open(ROOT / "configs" / "g1.yaml", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
     assert cfg["motion"] == "arm_clip"
-    # 一致 → 右へ押し出す = push_right、不一致 → 左へ押し戻す = push_left
-    assert cfg["arm_clip"]["clips"] == CLIPS
+    # 一致 → 右へ押し出す = push_right、不一致 → 左へ押し戻す = push_left（または高さを直した push_left_up）
+    clips = cfg["arm_clip"]["clips"]
+    assert clips[MATCH_CLIP] == "push_right"
+    assert clips[MISMATCH_CLIP] in ("push_left", "push_left_up")
+    for name in clips.values():
+        assert (ROOT / "motion" / "clips" / f"{name}.json").is_file()
+    collision = cfg["arm_clip"].get("collision")
+    assert collision is None or 0.1 <= collision <= 0.35  # 初期値より緩くしない
     assert set(arm_clip_player.REQUIRED_CLIPS) == {MATCH_CLIP, MISMATCH_CLIP}
     assert 0 < cfg["arm_clip"]["speed"] <= 0.5  # 最初は遅く
     assert cfg["arm_clip"]["clip_dir"] == "motion/clips"
@@ -139,6 +145,8 @@ def test_missing_env_is_reported(tmp_path):
         ({"speed": 0}, "speed"),
         ({"interface": ""}, "interface"),
         ({"voice": "loud"}, "voice"),
+        ({"collision": 0.05}, "collision"),
+        ({"collision": 0.8}, "collision"),
         ({"clips": {MATCH_CLIP: "push_right"}}, MISMATCH_CLIP),
     ],
 )
@@ -157,3 +165,10 @@ def test_cli_shows_registration_without_moving(hackathon_env, tmp_path, capsys):
     assert "hand_over_right（一致 → 右へ押し出す） ← push_right: 姿勢 10 個" in out
     assert "return_left（不一致 → 左へ押し戻す） ← push_left: 姿勢 11 個" in out
     assert hackathon_env.calls() == []
+
+
+def test_collision_is_passed_to_arm_clip(hackathon_env):
+    """机を守るための、当たったと見なす差を arm_clip.py に渡す"""
+    make_player(hackathon_env, collision=0.25).play(MISMATCH_CLIP)
+    (call,) = hackathon_env.calls()
+    assert call["args"][-2:] == ["--collision", "0.25"]

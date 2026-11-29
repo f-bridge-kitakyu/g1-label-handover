@@ -1,0 +1,32 @@
+# Working Sim モーション + モックカメラ（カメラなしで動作確認用）
+# PC2 が起動していないときにモーションだけ確認する
+#
+#   pixi run python main.py --config configs/g1_sim_motion_mock_cam.yaml --real
+
+camera: mock          # ← カメラなし（モック。部品認識・ラベル読み取りも全部モック）
+part_detector: mock
+label_reader: mock
+motion: sim_motion    # Working Sim の pkl を再生する
+
+label_map: configs/label_map_g1.yaml
+log_dir: outputs/logs
+announce: false       # Mac の voice は使わない（カメラがないので判定もモック）
+first_pass: false
+
+mock:
+  scenario:
+    - { part: "0", label: "1" }   # 1回目: 一致 → hand_over_right（右へ）
+    - { part: "1", label: "9" }   # 2回目: 不一致 → return_left（左へ）
+
+# Working Sim モーション（g1_sim_motion.yaml と同じ設定）
+sim_motion:
+  env_dir: ~/humanoid_hackathon_env
+  pkl_dir: motion/sim_clips
+  interface: en7
+  speed: 0.5
+  kp: 60.0
+  kd: 1.5
+  timeout_s: 60.0
+  clips:
+    hand_over_right: 2611290001_Working Sim_RobotMotion
+    return_left: 2611290001_Working Sim_RobotMotion

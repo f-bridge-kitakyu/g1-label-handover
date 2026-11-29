@@ -111,7 +111,27 @@ def note_ink(frame: np.ndarray, rect) -> np.ndarray | None:
         for i in range(1, n):
             if stats[i, cv2.CC_STAT_AREA] < max(4, 0.15 * big):
                 ink[lab_i == i] = 0
+    if n > 2:
+        drop_edge_marks(ink, lab_i, stats, inside, max(w, h))
     return ink
+
+
+def drop_edge_marks(ink, labels, stats, inside, size: int) -> None:
+    """字（いちばん大きな線）以外で、付箋のふちに触れる所・字から離れた所を消す
+
+    しわの寄った付箋や、下に重なった紙のふちが、字のインクに見えることがある（11/29 の緑の部品の「1」）。
+    """
+    main = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    edge = inside & ~(cv2.erode(inside.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
+    mx, my, mw, mh = stats[main, :4]
+    reach = 0.25 * size
+    for i in range(1, len(stats)):
+        if i == main or not ink[labels == i].any():
+            continue
+        x, y, w, h = stats[i, :4]
+        gap = max(mx - (x + w), x - (mx + mw), my - (y + h), y - (my + mh), 0)
+        if gap > reach or (edge & (labels == i)).any():
+            ink[labels == i] = 0
 
 
 def ink_vector(ink: np.ndarray) -> np.ndarray | None:

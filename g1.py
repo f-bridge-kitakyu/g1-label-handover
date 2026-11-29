@@ -7,6 +7,8 @@
     pixi run g1 mode status                    # robot/mode_switch.py（-i は自動で付く）
     pixi run g1 battery                        # robot/safety.py（電池の残量。G1 は動かない）
     pixi run g1 image 画像.jpg [--save 結果.jpg] # 保存した画像で、部品とラベルの認識を試す（G1 は使わない）
+    pixi run g1 live                           # ライブ映像で判定し、そろったら「1、緑、一致」と声で知らせる（腕は動かない）
+    pixi run g1 roi                            # 印に置いた部品から検査位置を決め、configs/g1.yaml に書く（腕は動かない）
     pixi run g1 --config <設定> check          # 別の設定ファイルを使う（--config はツール名の前に）
 
 robot/ のツールは unitree_sdk2py が要るので、humanoid_hackathon_env の Python で動かす
@@ -190,6 +192,80 @@ def image_check(paths: list[str], cfg: dict) -> int:
     return 0
 
 
+def roi_from_box(box, shape, margin: float = 0.5) -> list[float]:
+    """部品の枠 [x1, y1, x2, y2] を、幅・高さの margin 倍ずつ広げた検査位置（画像に対する割合）にする"""
+    h, w = shape[:2]
+    x1, y1, x2, y2 = box
+    mx, my = (x2 - x1) * margin, (y2 - y1) * margin
+    return [
+        round(max(0.0, (x1 - mx) / w), 3),
+        round(max(0.0, (y1 - my) / h), 3),
+        round(min(1.0, (x2 + mx) / w), 3),
+        round(min(1.0, (y2 + my) / h), 3),
+    ]
+
+
+def write_roi(config_path: Path, roi: list[float]) -> None:
+    """設定ファイルの inspection_roi の行だけを書き換える（ほかの行とコメントはそのまま）"""
+    lines = config_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    hits = [i for i, line in enumerate(lines) if line.startswith("inspection_roi:")]
+    if len(hits) != 1:
+        raise ValueError(f"{config_path} に inspection_roi の行が 1 つではありません（{len(hits)} 個）")
+    lines[hits[0]] = f"inspection_roi: [{', '.join(f'{v:g}' for v in roi)}]\n"
+    config_path.write_text("".join(lines), encoding="utf-8")
+
+
+def set_roi(argv: list[str], cfg: dict, config_path: Path) -> int:
+    """印に置いた部品を頭部カメラで見つけ、その少し外側までを検査位置にする（G1 は動かない）"""
+    import copy
+
+    import cv2
+
+    from camera.unitree_live import DEFAULT_URL, UnitreeLiveCamera
+
+    parser = argparse.ArgumentParser(prog="g1 roi", description="検査位置を決めて書く")
+    parser.add_argument("--margin", type=float, default=0.5, help="部品の枠を、幅・高さの何倍ずつ広げるか")
+    parser.add_argument("--dry-run", action="store_true", help="書かずに表示だけする")
+    args = parser.parse_args(argv)
+    whole = copy.deepcopy(cfg)
+    whole["inspection_roi"] = None  # 画像全体から探す
+    try:
+        detector, _, _ = build_perception(whole)
+    except (ImportError, ValueError, OSError) as e:
+        print(e)
+        return 1
+    url = cfg.get("unitree_live", {}).get("url", DEFAULT_URL)
+    with UnitreeLiveCamera(url, timeout_s=5.0) as cam:
+        try:
+            image = cam.capture()
+        except RuntimeError as e:
+            print(e)
+            return 1
+    part = detector.detect(image)
+    box = detector.box_for(image)
+    if part is None or box is None:
+        print("部品が見つかりません。部品を 1 つだけ印に置き、手を離してからもう一度実行してください")
+        return 1
+    found = detector._model.predict(image, conf=detector.min_confidence, verbose=False)[0].boxes
+    if len(found.cls) > 1:
+        print(f"注意: 部品らしいものが {len(found.cls)} 個見えます。いちばん確かなもの（部品 {part}）で決めます")
+    roi = roi_from_box(box, image.shape, args.margin)
+    h, w = image.shape[:2]
+    vis = image.copy()
+    cv2.rectangle(vis, tuple(box[:2]), tuple(box[2:]), (0, 200, 0), 2)
+    cv2.rectangle(vis, (int(roi[0] * w), int(roi[1] * h)), (int(roi[2] * w), int(roi[3] * h)), (0, 255, 255), 2)
+    out = ROOT / "outputs" / "snapshots" / "roi_check.jpg"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(out), vis)
+    print(f"部品 {part} の枠 {box} → 検査位置 inspection_roi: {roi}")
+    print(f"確かめる画像（緑が部品、黄色が検査位置）: {out.relative_to(ROOT)}")
+    if args.dry_run:
+        return 0
+    write_roi(config_path, roi)
+    print(f"{config_path.relative_to(ROOT) if config_path.is_relative_to(ROOT) else config_path} に書きました")
+    return 0
+
+
 def check(cfg: dict) -> int:
     arm = cfg["arm_clip"]
     conn = cfg.get("connection", {})
@@ -350,8 +426,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "tool",
-        choices=["check", "image", *TOOLS],
-        help="check / image / arm / mode / battery",
+        choices=["check", "image", "live", "roi", *TOOLS],
+        help="check / image / live / roi / arm / mode / battery",
     )
     parser.add_argument("args", nargs=argparse.REMAINDER, help="ツールに渡すもの")
     args = parser.parse_args(argv)
@@ -360,6 +436,12 @@ def main(argv: list[str] | None = None) -> int:
         return check(cfg)
     if args.tool == "image":
         return image_check(args.args, cfg)
+    if args.tool == "live":
+        from camera.live_judge import main as live_main
+
+        return live_main(args.args, cfg)
+    if args.tool == "roi":
+        return set_roi(args.args, cfg, resolve(args.config))
     return run_tool(args.tool, args.args, cfg)
 
 
