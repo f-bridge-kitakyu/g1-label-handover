@@ -13,10 +13,13 @@ motion: arm_clip # 手で教えて記録した腕の動きを再生する（--re
 
 label_map: configs/label_map_g1.yaml # 0 green = 1、1 black = 2、2 white = 3
 log_dir: outputs/logs
+vote_seconds: 5 # 部品を置いて Enter のあと、この秒数のあいだ撮り続け、いちばん多い判定に決める（0 なら 1 枚で決める）
+announce: true # 判定のあと、腕を動かす前に Mac の声で知らせる（「確認OK。梱包へ送ります。」など）
+first_pass: true # 起動して 1 件目だけは、判定にかかわらず合格として右へ押し出す（もとの判定はログの judged に残る）。やめるときは false
 
 # 検査位置（部品を置く所）。カメラの画像の幅・高さに対する割合 [左, 上, 右, 下]
 # 押し出した部品が入らない広さにする。pixi run live で r キーを押し、枠を囲むと値が出る
-inspection_roi: [0.0, 0.0, 1.0, 1.0]
+inspection_roi: [0.4, 0.72, 0.56, 1.0] # 11/29 机の手前の 2 本目と 3 本目のテープのあいだ（部品の枠の中心がこの中なら判定する）
 
 # G1 の中の PC（pixi run g1 check で確かめる）
 connection:
@@ -32,12 +35,14 @@ unitree_live:
 yolo:
   weights: perception/models/parts_yolo11n.pt # チームで学習した重み（2026-11-28）
   backend: numpy # numpy: 既定の環境のまま動く / ultralytics: vision の環境（pixi run -e vision …）
-  min_confidence: 0.5 # これより自信のない検出は無視（= 部品が見つからない）
+  min_confidence: 0.3 # これより自信のない検出は無視（= 部品が見つからない）。11/29 の頭部カメラで、緑・黒が 0.3〜0.6 に出るため 0.5 から下げた
 
 # ラベル読み取り（perception/digit_label_reader.py）。部品の枠の中で、いちばん大きい付箋を読む
 digit_label:
   templates: perception/models/label_digits.json # 見本の字
   margin: 20 # 部品の枠より何 px 外側まで付箋を探すか
+  min_score: 0.7 # 見本といちばん近い度合いがこれより低ければ、読めない扱い（11/29 の頭部カメラの映像で決めた）
+  min_margin: 0.1 # 2 番目に近い番号との差がこれより小さければ、読めない扱い（読み違えより、読めない方に倒す）
 # PaddleOCR で読むときは label_reader: paddleocr にして、vision の環境で動かす
 # （pixi run -e vision python main.py --config configs/g1.yaml --real）
 paddleocr:
@@ -53,6 +58,12 @@ arm_clip:
   clip_dir: motion/clips # 記録の場所（このリポジトリ）
   interface: en7 # G1 とつないだ有線 LAN の名前（ifconfig で確かめる）
   speed: 0.5 # 再生の速さの倍率。最初は遅く（上限 1.0）
+  # collision: 0.25 # 11/29 に机を守るため下げたが、元の動き（arm_clip.py の初期値 0.35）に戻した
   clips: # 動作名 → 記録の名前（どちらも左手で押す）
     hand_over_right: push_right # 一致 → 右へ押し出す
-    return_left: push_left # 不一致 → 左へ押し戻す
+    return_left: push_left # 不一致 → 左へ押し戻す（元の記録。高さを直した版は push_left_up、11/29 13:00 に元へ戻した）
+
+# ライブ映像で判定して声で知らせる（pixi run g1 live。腕は動かさない）
+live_judge:
+  stable: 3 # 同じ判定が何回続いたら話すか
+  part_names: { "0": "緑", "1": "黒", "2": "白" } # 話すときの部品の名前（キーは部品の番号）

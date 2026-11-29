@@ -108,6 +108,7 @@ class ArmClipPlayer:
         script: str | None = None,
         timeout_s: float = 180.0,
         stop_wait_s: float = 60.0,
+        collision: float | None = None,
     ):
         """env_dir: humanoid_hackathon_env の場所 / clips: 動作名 → 記録の名前
         interface: G1 とつないだ有線 LAN の名前 / speed: 再生の速さの倍率（0 より大きく 1.0 以下）
@@ -116,6 +117,8 @@ class ArmClipPlayer:
         python: 配布環境の Python（省略時は env_dir/.pixi/envs/default/bin/python）
         script: arm_clip.py（省略時は robot/arm_clip.py。テストで差し替える）
         timeout_s: 1 回の再生がこれより長くかかったら止める
+        collision: 当たったと見なす、目標と実際の角度の差（rad）。省略時は arm_clip.py の初期値（0.35）。
+                   小さくすると、机に押し付けたときに早く止まって戻る（机を守る）
         """
         self.env_dir = Path(env_dir).expanduser()
         self.python = env_python(self.env_dir, python)
@@ -127,6 +130,7 @@ class ArmClipPlayer:
         self.voice = voice
         self.timeout_s = timeout_s
         self.stop_wait_s = stop_wait_s
+        self.collision = None if collision is None else float(collision)
         self.check()
 
     def check(self) -> None:
@@ -143,6 +147,10 @@ class ArmClipPlayer:
         if self.voice not in ("mac", "g1", "both", "none"):
             problems.append(
                 f"voice は mac / g1 / both / none のどれかです（今: {self.voice}）"
+            )
+        if self.collision is not None and not 0.1 <= self.collision <= 0.5:
+            problems.append(
+                f"collision は 0.1 以上 0.5 以下にしてください（今: {self.collision}）"
             )
         for clip in REQUIRED_CLIPS:
             if clip not in self.clips:
@@ -191,7 +199,7 @@ class ArmClipPlayer:
             self.voice,
             "--speed",
             f"{self.speed:g}",
-        ]
+        ] + ([] if self.collision is None else ["--collision", f"{self.collision:g}"])
 
     def play(self, clip: str) -> None:
         if clip not in self.clips:

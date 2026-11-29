@@ -4,6 +4,7 @@ import socket
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import g1
@@ -98,3 +99,89 @@ def test_missing_env_python_is_reported(tmp_path, capsys):
     cfg = {"arm_clip": {"env_dir": str(tmp_path / "nowhere"), "interface": "en7"}}
     assert g1.run_tool("arm", ["status"], cfg) == 1
     assert "pixi install" in capsys.readouterr().out
+
+
+# ---- 検査位置を決める（pixi run g1 roi） ----
+
+
+def test_roi_from_box_widens_and_clamps():
+    shape = (720, 1280, 3)
+    assert g1.roi_from_box([600, 400, 700, 480], shape, 0.5) == [0.43, 0.5, 0.586, 0.722]
+    assert g1.roi_from_box([0, 0, 100, 100], shape, 0.5) == [0.0, 0.0, 0.117, 0.208]
+
+
+def test_write_roi_changes_only_that_line(tmp_path):
+    cfg = tmp_path / "g1.yaml"
+    cfg.write_text("camera: x # カメラ\ninspection_roi: [0.0, 0.0, 1.0, 1.0]\nyolo:\n  min_confidence: 0.3 # 下げた\n", encoding="utf-8")
+    g1.write_roi(cfg, [0.43, 0.5, 0.586, 0.722])
+    assert cfg.read_text(encoding="utf-8") == (
+        "camera: x # カメラ\ninspection_roi: [0.43, 0.5, 0.586, 0.722]\nyolo:\n  min_confidence: 0.3 # 下げた\n"
+    )
+
+
+class _Boxes:
+    def __init__(self, n):
+        self.cls = [0] * n
+
+
+class _FakeDetector:
+    min_confidence = 0.3
+
+    def __init__(self, box, n=1):
+        self.box, self._n = box, n
+        self._model = self
+
+    def detect(self, image):
+        return None if self.box is None else "0"
+
+    def box_for(self, image):
+        return self.box
+
+    def predict(self, image, **kwargs):
+        return [type("R", (), {"boxes": _Boxes(self._n)})()]
+
+
+class _FakeCamera:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def capture(self):
+        return np.zeros((720, 1280, 3), np.uint8)
+
+
+def _run_roi(monkeypatch, tmp_path, detector, argv=()):
+    import camera.unitree_live
+
+    cfg_path = tmp_path / "g1.yaml"
+    cfg_path.write_text("inspection_roi: [0.0, 0.0, 1.0, 1.0]\n", encoding="utf-8")
+    seen = {}
+
+    def fake_build(cfg):
+        seen["roi"] = cfg["inspection_roi"]
+        return detector, None, {}
+
+    monkeypatch.setattr(g1, "build_perception", fake_build)
+    monkeypatch.setattr(camera.unitree_live, "UnitreeLiveCamera", _FakeCamera)
+    monkeypatch.setattr(g1, "ROOT", tmp_path)
+    code = g1.set_roi(list(argv), {"inspection_roi": [0.1, 0.1, 0.2, 0.2]}, cfg_path)
+    return code, cfg_path.read_text(encoding="utf-8"), seen
+
+
+def test_set_roi_writes_config_from_detected_part(monkeypatch, tmp_path):
+    code, text, seen = _run_roi(monkeypatch, tmp_path, _FakeDetector([600, 400, 700, 480]))
+    assert code == 0 and seen["roi"] is None  # 画像全体から探す
+    assert text == "inspection_roi: [0.43, 0.5, 0.586, 0.722]\n"
+    assert (tmp_path / "outputs" / "snapshots" / "roi_check.jpg").is_file()
+
+
+def test_set_roi_dry_run_and_missing_part(monkeypatch, tmp_path):
+    code, text, _ = _run_roi(monkeypatch, tmp_path, _FakeDetector([600, 400, 700, 480]), ["--dry-run"])
+    assert code == 0 and text == "inspection_roi: [0.0, 0.0, 1.0, 1.0]\n"
+    code, text, _ = _run_roi(monkeypatch, tmp_path, _FakeDetector(None))
+    assert code == 1 and text == "inspection_roi: [0.0, 0.0, 1.0, 1.0]\n"

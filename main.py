@@ -16,7 +16,7 @@ from pathlib import Path
 
 import yaml
 
-from pipeline import Pipeline
+from pipeline import MATCH_CLIP, Pipeline, public
 from verification.verify import load_label_map
 
 ROOT = Path(__file__).resolve().parent
@@ -100,7 +100,105 @@ def build_motion(cfg: dict):
         from motion.arm_clip_player import ArmClipPlayer
 
         return ArmClipPlayer(**cfg["arm_clip"])
+    if cfg["motion"] == "sim_motion":
+        from motion.sim_motion_player import SimMotionPlayer
+
+        return SimMotionPlayer(**cfg["sim_motion"])
     raise ValueError(f"未対応の動作: {cfg['motion']}")
+
+
+# ---- 1 件目は合格として右へ（--first-pass） ----
+
+FIRST_PASS = "1件目は合格扱い"
+
+
+def force_pass(r: dict) -> dict:
+    """判定にかかわらず合格（右へ押し出す）にする。もとの判定は "judged" に残す"""
+    judged = {k: r[k] for k in ("part", "label", "expected", "ok")}
+    return {**r, "ok": True, "clip": MATCH_CLIP, "forced": FIRST_PASS, "judged": judged}
+
+
+# ---- 判定を声で知らせてから動かす（設定の announce: true。本番のデモ） ----
+
+
+def announce_text(result: dict) -> str:
+    """判定のあと、腕を動かす前に話す言葉（Mac の声）"""
+    if result["ok"]:
+        return "確認OK。梱包へ送ります。"
+    if result["part"] is None:
+        return "部品が見えません。貼り直しに戻します。"
+    if result["label"] is None:
+        return "ラベルを読めません。貼り直しに戻します。"
+    return "ラベルが違います。貼り直しに戻します。"
+
+
+class Announcer:
+    """判定 → 声で知らせる → 腕を動かす（確かめずに続けて動かす）"""
+
+    def __init__(self):
+        from camera.live_judge import Speaker
+
+        self.speaker = Speaker()
+
+    def run(self, pipeline: Pipeline, force: bool = False) -> dict:
+        r = pipeline.judge_once()
+        if force:
+            r = force_pass(r)
+        self.speaker.say(announce_text(r))
+        pipeline.act(r)
+        return public(r)
+
+
+# ---- 1 個ずつ確かめながら動かす（--step） ----
+
+
+class Stepper:
+    """判定 → 声と画面で知らせる → 人が確かめる → 腕を動かす、を 1 個ずつ行う"""
+
+    def __init__(self, cfg: dict, log_path: Path):
+        from camera.live_judge import DEFAULT_PART_NAMES, Speaker
+
+        self.names = {**DEFAULT_PART_NAMES, **cfg.get("live_judge", {}).get("part_names", {})}
+        self.speaker = Speaker()
+        self.snap_dir = log_path.with_name(log_path.stem + "_images")  # ログの隣に、判定に使った画像
+
+    def run(self, pipeline: Pipeline, n: int, force: bool = False) -> dict:
+        from camera.live_judge import phrase
+
+        r = pipeline.judge_once()
+        if force:
+            r = force_pass(r)
+            print(f"  （{FIRST_PASS}。判定は part={r['judged']['part']} label={r['judged']['label']}）")
+        where = "右へ押し出します" if r["clip"] == MATCH_CLIP else "左へ押し戻します"
+        said = f"{phrase(r['part'], r['label'], r['ok'], self.names) or '何も見えません'}。{where}"
+        print(f"{format_result(n, public(r))}（まだ動かしていません）")
+        print(f"  {said}")
+        image_path = self.save(r, n)
+        if image_path:
+            print(f"  判定に使った画像: {image_path}")
+        self.speaker.say(said)
+        answer = input("  動かすなら Enter、動かさないなら n: ").strip().lower()
+        moved = answer != "n"
+        if moved:
+            pipeline.act(r)
+        else:
+            print("  動かしませんでした")
+        return {**public(r), "moved": moved}
+
+    def save(self, r: dict, n: int) -> Path | None:
+        """判定に使った 1 枚に、部品の枠と結果を描いて残す"""
+        image = r.get("_image")
+        if image is None:
+            return None
+        import cv2
+
+        from camera.live_judge import draw
+
+        self.snap_dir.mkdir(parents=True, exist_ok=True)
+        path = self.snap_dir / f"{n:02d}_{r['clip']}.jpg"
+        vis = draw(image, {**public(r), "box": r.get("_box")}, None, 0.0, 0.0)
+        cv2.imwrite(str(path), vis)
+        return path
 
 
 # ---- 実行 ----
@@ -158,6 +256,16 @@ def parse_args(argv):
         help="Enter を待たずにモックのシナリオ（画像のカメラなら全画像）を 1 周して終了",
     )
     parser.add_argument("--real", action="store_true", help="実機で動かす")
+    parser.add_argument(
+        "--first-pass",
+        action="store_true",
+        help="1 件目だけは判定にかかわらず合格として右へ押し出す（判定はログに残す）",
+    )
+    parser.add_argument(
+        "--step",
+        action="store_true",
+        help="1 個ずつ、判定を声と画面で知らせ、Enter で確かめてから腕を動かす（n で動かさない）",
+    )
     parser.add_argument("--log-dir", help="ログの出力先（設定ファイルより優先）")
     return parser, parser.parse_args(argv)
 
@@ -177,6 +285,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     if not args.real and cfg["motion"] != "mock":
         parser.error("実機用の動作は --real を付けたときだけ使えます")
+    if args.step and args.auto:
+        parser.error("--step は --auto と一緒に使えません（1 個ずつ確かめるため）")
     if args.auto and cfg["camera"] != "images" and "mock" not in cfg:
         parser.error(
             "--auto は、モックのシナリオ（mock.scenario）か画像のカメラの設定だけで使えます"
@@ -193,6 +303,7 @@ def main(argv: list[str] | None = None) -> int:
             reader=build_reader(cfg, detector),
             motion=build_motion(cfg),
             label_map=label_map,
+            vote_s=cfg.get("vote_seconds", 0.0),
         )
     except (ValueError, ImportError, OSError) as e:
         print(e)
@@ -212,6 +323,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         total = None
         print("Enter で 1 個処理 / q で終了")
+    stepper = Stepper(cfg, log_path) if args.step else None
+    announcer = Announcer() if cfg.get("announce") and stepper is None else None
 
     n = 0
     with open(log_path, "a", encoding="utf-8") as log_file:
@@ -223,13 +336,28 @@ def main(argv: list[str] | None = None) -> int:
                 except (EOFError, KeyboardInterrupt):
                     break
             n += 1
+            force = (args.first_pass or bool(cfg.get("first_pass"))) and n == 1
             try:
-                result = pipeline.run_once()
+                if stepper is not None:
+                    result = stepper.run(pipeline, n, force)
+                elif announcer is not None:
+                    result = announcer.run(pipeline, force)
+                elif force:
+                    r = force_pass(pipeline.judge_once())
+                    pipeline.act(r)
+                    result = public(r)
+                else:
+                    result = pipeline.run_once()
             except Exception:
                 # カメラや動作の失敗。ロボットの状態が分からないので止める
                 logger.exception("#%d でエラー。停止します", n)
                 return 1
             print(format_result(n, result))
+            if result.get("forced"):
+                print(
+                    f"  （{result['forced']}。判定は part={result['judged']['part']} "
+                    f"label={result['judged']['label']} → {'一致' if result['judged']['ok'] else '不一致'}）"
+                )
             record = {
                 "n": n,
                 "time": datetime.now().isoformat(timespec="seconds"),
