@@ -175,6 +175,44 @@ def test_motion_error_stops_the_run(hackathon_env, tmp_path, monkeypatch):
     assert hackathon_env.played() == ["push_right"]  # 1 回目で止まり、2 回目は動かさない
 
 
+# ---- --dry: 実機の設定のまま、腕だけ動かさない ----
+
+
+def test_dry_does_not_move_arm_and_judges_as_usual(hackathon_env, tmp_path, monkeypatch, capsys):
+    def must_not_ask():
+        raise AssertionError("--dry なのに、実機の確認を聞いた")
+
+    monkeypatch.setattr(main, "confirm_real", must_not_ask)
+    cfg = write_real_config(tmp_path / "real.yaml", hackathon_env)  # motion: arm_clip
+    assert main.main(["--config", cfg, "--auto", "--dry", "--log-dir", str(tmp_path)]) == 0
+
+    assert hackathon_env.played() == []  # 腕の記録は再生しない
+    out = capsys.readouterr().out
+    assert "[dry]" in out
+    assert "#1 OK" in out and "#2 NG" in out  # 判定はふだんどおり
+    logs = list(tmp_path.glob("*.jsonl"))
+    records = [json.loads(line) for line in logs[0].read_text(encoding="utf-8").splitlines()]
+    assert [r["clip"] for r in records] == [MATCH_CLIP, MISMATCH_CLIP]  # 選んだ動作はログに残る
+
+
+def test_dry_does_not_need_hackathon_env(tmp_path):
+    """--dry では腕の再生を組み立てないので、配布環境や記録が無くても動く"""
+    cfg = yaml.safe_load((ROOT / "configs" / "g1.yaml").read_text(encoding="utf-8"))
+    cfg.update(camera="mock", part_detector="mock", label_reader="mock")
+    cfg["label_map"] = str(ROOT / "configs" / "label_map_g1.yaml")
+    cfg["mock"] = {"scenario": [{"part": "0", "label": "1"}]}
+    cfg["arm_clip"]["env_dir"] = str(tmp_path / "no_such_env")
+    path = tmp_path / "real.yaml"
+    path.write_text(yaml.safe_dump(cfg, allow_unicode=True), encoding="utf-8")
+    assert main.main(["--config", str(path), "--auto", "--dry", "--log-dir", str(tmp_path)]) == 0
+
+
+def test_dry_and_real_together_are_refused(tmp_path):
+    with pytest.raises(SystemExit) as e:
+        main.main(["--config", "configs/g1.yaml", "--dry", "--real", "--log-dir", str(tmp_path)])
+    assert e.value.code == 2
+
+
 def test_build_camera_unitree_live():
     from camera.unitree_live import UnitreeLiveCamera
 

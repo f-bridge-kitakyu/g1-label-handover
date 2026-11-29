@@ -5,6 +5,7 @@
     python main.py --auto     # モックのシナリオを 1 周して終了
     python main.py --config configs/images.yaml --auto   # 保存した画像を YOLO + PaddleOCR で判定
     python main.py --config configs/g1.yaml --real   # 実機の G1（頭部カメラ・画像認識・記録した腕の動き）
+    python main.py --config configs/g1.yaml --dry    # 実機の設定のまま、腕だけ動かさずに判定を試す
 """
 
 import argparse
@@ -158,6 +159,11 @@ def parse_args(argv):
         help="Enter を待たずにモックのシナリオ（画像のカメラなら全画像）を 1 周して終了",
     )
     parser.add_argument("--real", action="store_true", help="実機で動かす")
+    parser.add_argument(
+        "--dry",
+        action="store_true",
+        help="腕を動かさない（動作だけモックにする）。実機の設定のまま、カメラ・認識・照合を試す",
+    )
     parser.add_argument("--log-dir", help="ログの出力先（設定ファイルより優先）")
     return parser, parser.parse_args(argv)
 
@@ -169,6 +175,13 @@ def main(argv: list[str] | None = None) -> int:
 
     with open(resolve(args.config), encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
+
+    # --dry: 動作だけモックに差し替える（カメラ・認識・照合は設定のまま）。腕には何も送らない
+    if args.dry:
+        if args.real:
+            parser.error("--dry と --real は同時に使えません")
+        cfg["motion"] = "mock"
+        print("[dry] 腕は動かしません（動作はモック）")
 
     # 安全: 実機の動作は --real のときだけ。--real にはモック以外の動作が必要
     if args.real and cfg["motion"] == "mock":
